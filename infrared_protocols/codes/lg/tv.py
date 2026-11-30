@@ -60,6 +60,7 @@ class LGTVCode(IntEnum):
     STOP = 0xB1
     SUBTITLE = 0x39
     TEXT = 0x20
+    TV_PC = 0x9B
     VOLUME_DOWN = 0x03
     VOLUME_UP = 0x02
     YELLOW = 0x61
