@@ -16,7 +16,13 @@ SIRC_FRAME_PERIOD_US = 45000
 
 def test_sony_bluray_code_get_raw_timings_power() -> None:
     """Test the encoded frame for a Sony Blu-ray power press."""
-    expected_raw_timings = [2400, -600, 1200, -600, 600, -600, 1200, -600, 600, -600, 1200, -600, 600, -600, 600, -600, 600, -600, 1200, -600, 600, -600, 1200, -600, 1200, -600, 600, -600, 1200, -600, 600, -600, 600, -600, 600, -600, 1200, -600, 1200, -600, 1200, -12600]  # fmt: skip
+    expected_raw_timings = [
+        2400, -600, 1200, -600, 600, -600, 1200, -600, 600, 
+        -600, 1200, -600, 600, -600, 600, -600, 600, -600, 
+        1200, -600, 600, -600, 1200, -600, 1200, -600, 600, 
+        -600, 1200, -600, 600, -600, 600, -600, 600, -600, 
+        1200, -600, 1200, -600, 1200, -12600
+    ]  # fmt: skip
     command = SonyBlurayCode.POWER.to_command()
     assert command.get_raw_timings() == expected_raw_timings
     assert command.modulation == 40000
