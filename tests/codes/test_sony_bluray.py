@@ -9,7 +9,6 @@ from infrared_protocols.codes.sony.bluray import (
 )
 from infrared_protocols.commands.sony import SonyCommand
 
-# Leader, then two entries per bit for 12 bits, then the trailer.
 SIRC12_ENTRIES = 42
 SIRC_FRAME_PERIOD_US = 45000
 
@@ -38,7 +37,7 @@ def test_sony_bluray_code_get_raw_timings_power() -> None:
     ],
 )
 def test_sony_tv_code_to_command(code: SonyTVCode, command: int) -> None:
-    """Each code builds a 12-bit SIRC command on the television address."""
+    """Each code builds a 12-bit SIRC command on the Blu-ray address."""
     built = code.to_command()
     assert isinstance(built, SonyCommand)
     assert built.address == SONY_BLURAY_ADDRESS
