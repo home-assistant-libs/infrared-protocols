@@ -35,6 +35,10 @@ from infrared_protocols.commands.whirlpool import (
     WhirlpoolCommand,
     WhirlpoolMode,
 )
+from infrared_protocols.commands.whirlpool_wlp import (
+    WhirlpoolWlpCommand,
+    WhirlpoolWlpMode,
+)
 from infrared_protocols.commands.zhlt01 import Zhlt01Command, Zhlt01Mode
 
 
@@ -102,6 +106,13 @@ from infrared_protocols.commands.zhlt01 import Zhlt01Command, Zhlt01Mode
             Tcl112Command(mode=Tcl112Mode.HEAT, temperature=24, power=False),
             False,
             id="tcl112",
+        ),
+        pytest.param(
+            WhirlpoolWlpCommand(
+                mode=WhirlpoolWlpMode.COOL, temperature=24, power=False
+            ),
+            False,
+            id="whirlpool-wlp",
         ),
     ],
 )
