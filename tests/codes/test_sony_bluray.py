@@ -13,7 +13,7 @@ SIRC12_ENTRIES = 42
 SIRC_FRAME_PERIOD_US = 45000
 
 
-def test_sony_bluray_code_get_raw_timings_power() -> None:
+def test_code_get_raw_timings_power() -> None:
     """Test the encoded frame for a Sony Blu-ray power press."""
     expected_raw_timings = [
         2400, -600, 1200, -600, 600, -600, 1200, -600, 600, 
@@ -36,7 +36,7 @@ def test_sony_bluray_code_get_raw_timings_power() -> None:
         pytest.param(SonyBlurayCode.OK, 0x3D, id="ok"),
     ],
 )
-def test_sony_tv_code_to_command(code: SonyBlurayCode, command: int) -> None:
+def test_code_to_command(code: SonyBlurayCode, command: int) -> None:
     """Each code builds a 12-bit SIRC command on the Blu-ray address."""
     built = code.to_command()
     assert isinstance(built, SonyCommand)
@@ -45,7 +45,7 @@ def test_sony_tv_code_to_command(code: SonyBlurayCode, command: int) -> None:
     assert built.command == command
 
 
-def test_sony_bluray_codes_all_encode_to_a_sirc12_frame() -> None:
+def test_codes_all_encode_to_a_sirc12_frame() -> None:
     """Every code must produce a full 12-bit frame padded to the SIRC period."""
     for code in SonyBlurayCode:
         timings = code.to_command().get_raw_timings()
