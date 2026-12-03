@@ -36,7 +36,7 @@ def test_sony_bluray_code_get_raw_timings_power() -> None:
         pytest.param(SonyBlurayCode.OK, 0x3D, id="ok"),
     ],
 )
-def test_sony_tv_code_to_command(code: SonyTVCode, command: int) -> None:
+def test_sony_tv_code_to_command(code: SonyBlurayCode, command: int) -> None:
     """Each code builds a 12-bit SIRC command on the Blu-ray address."""
     built = code.to_command()
     assert isinstance(built, SonyCommand)
