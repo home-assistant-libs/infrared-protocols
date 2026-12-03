@@ -1,8 +1,4 @@
-"""Command codes for Sony blu-ray players.
-
-Captured from the remote that shipped with the Sony UBP-X700. 
-IRDB and Flipper-IRDB shows similar codes being used by other Sony Blu-ray models dating back to 2009.
-"""
+"""Command codes for Sony blu-ray players."""
 
 from enum import IntEnum, unique
 
@@ -45,7 +41,7 @@ class SonyBlurayCode(IntEnum):
     PAUSE = 0x19
     STOP = 0x18
     NEXT = 0x56
-    
+
     SUBTITLE = 0x63
     AUDIO = 0x64
     DISPLAY = 0x41
