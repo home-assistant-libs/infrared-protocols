@@ -117,6 +117,17 @@ def test_rca_command_from_raw_timings_tcl_capture(command: int, frame: str) -> N
     )
 
 
+@pytest.mark.parametrize(
+    "modulation",
+    [pytest.param(56000, id="default"), pytest.param(38000, id="tcl")],
+)
+def test_rca_command_modulation(modulation: int) -> None:
+    """The carrier changes, the timings do not."""
+    command = RCACommand(address=0xF, command=0x2A, modulation=modulation)
+    assert command.modulation == modulation
+    assert command.get_raw_timings() == TCL_POWER_TIMINGS
+
+
 def test_rca_command_get_raw_timings_repeats() -> None:
     """Repeats resend the full frame every 64ms, start to start."""
     timings = RCACommand(address=0xF, command=0x2A, repeat_count=2).get_raw_timings()
