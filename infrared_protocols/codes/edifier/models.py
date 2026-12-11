@@ -26,6 +26,7 @@ class EdifierCommandSet(StrEnum):
     RC80B = "rc80b"
     S3000PRO = "s3000pro"
     R2600 = "r2600"
+    S1000W = "s1000w"
 
 
 @unique
@@ -82,6 +83,9 @@ class EdifierModel(StrEnum):
     # R2600 command set (RC31A remote)
     R2600 = "R2600"
     RC31A = "RC31A"
+    # S1000W command set (RC1000W remote)
+    S1000W = "S1000W"
+    RC1000W = "RC1000W"
 
 
 MODEL_TO_COMMAND_SET: dict[EdifierModel, EdifierCommandSet] = {
@@ -135,4 +139,7 @@ MODEL_TO_COMMAND_SET: dict[EdifierModel, EdifierCommandSet] = {
     # R2600 command set
     EdifierModel.R2600: EdifierCommandSet.R2600,
     EdifierModel.RC31A: EdifierCommandSet.R2600,
+    # S1000W command set
+    EdifierModel.S1000W: EdifierCommandSet.S1000W,
+    EdifierModel.RC1000W: EdifierCommandSet.S1000W,
 }
