@@ -1,9 +1,5 @@
 <!--
-  This library exists to support Home Assistant integrations. Changes
-  here should be motivated by a concrete need in Home Assistant Core. Every
-  change must therefore be accompanied by a corresponding **draft** PR in the
-  home-assistant/core repository that consumes it, so reviewers can see how the
-  change is actually used.
+  This library exists to support Home Assistant integrations.
 
   Note: there is no requirement to implement a given protocol or its codes in
   this library. An integration may use a separate, dedicated library instead,
@@ -32,17 +28,7 @@
 - [ ] CI (GitHub Actions workflows)
 - [ ] Documentation (documentation-only change)
 
-## Additional information
-
-<!--
-  Link to the draft PR in home-assistant/core that uses this change. This is
-  required: it demonstrates the real-world usage that motivates the change.
--->
-
-- Link to core pull request: <!-- e.g. https://github.com/home-assistant/core/pull/XXXXX (draft) -->
-
 ## Checklist
 
-- [ ] I have linked a draft PR in `home-assistant/core` that consumes this change.
 - [ ] Lint, format, and type checks pass (`prek --all-files`).
 - [ ] Tests pass (`pytest`).
