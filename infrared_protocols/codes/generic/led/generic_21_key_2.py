@@ -19,10 +19,10 @@ class Generic21KeyCode2(BaseGenericLEDCode):
     OFF = 0x46
     FLASH = 0x47
 
-    STROBE = 0x44  # Works on each color. The light only catches keys now and then
-    # while this runs
-    FADE = 0x40  # The light only catches keys now and then while this runs
-    SMOOTH = 0x43  # The light only catches keys now and then while this runs
+    # While these effects run, the light only catches keys now and then
+    STROBE = 0x44  # Works on each color.
+    FADE = 0x40
+    SMOOTH = 0x43
 
     BRIGHTNESS_UP = 0x07  # Also speeds up a running effect
     BRIGHTNESS_DOWN = 0x15  # Also slows down a running effect
