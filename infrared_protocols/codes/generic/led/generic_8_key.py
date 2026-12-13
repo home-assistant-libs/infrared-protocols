@@ -16,13 +16,14 @@ class Generic8KeyCode(BaseGenericLEDCode):
 
     ON = 0x45
     OFF = 0x47
+    BRIGHTNESS_UP = 0x0D
+    BRIGHTNESS_DOWN = 0x16
 
     TIMER_4H = 0x44
     TIMER_8H = 0x43
+
     CANDLE = 0x07
     LIGHT = 0x09
-    BRIGHTNESS_DOWN = 0x16
-    BRIGHTNESS_UP = 0x0D
 
     def to_command(self, repeat_count: int = 0) -> Command:
         """Build a NEC command."""
