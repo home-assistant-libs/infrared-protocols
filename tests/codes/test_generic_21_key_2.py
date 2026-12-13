@@ -27,7 +27,7 @@ def test_generic_21_key_2_uses_the_21_key_remote_codes() -> None:
         pytest.param(Generic21KeyCode2.BRIGHTNESS_UP, 0x07, id="brightness_up"),
         pytest.param(Generic21KeyCode2.BRIGHTNESS_DOWN, 0x15, id="brightness_down"),
         pytest.param(Generic21KeyCode2.COLD_WHITE, 0x09, id="cold_white"),
-        pytest.param(Generic21KeyCode2.WARM_WHITE, 0x42, id="warm_white"),
+        pytest.param(Generic21KeyCode2.YELLOW, 0x42, id="yellow"),
         pytest.param(Generic21KeyCode2.RED, 0x16, id="red"),
         pytest.param(Generic21KeyCode2.GREEN, 0x19, id="green"),
         pytest.param(Generic21KeyCode2.BLUE, 0x0D, id="blue"),
