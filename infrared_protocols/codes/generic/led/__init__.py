@@ -2,6 +2,7 @@
 
 from .base import BaseGenericLEDCode
 from .generic_6_key import Generic6KeyCode
+from .generic_8_key import Generic8KeyCode
 from .generic_10_key import Generic10KeyCode
 from .generic_10_key_b708 import Generic10KeyB708Code
 from .generic_13_key import Generic13KeyCode
@@ -13,6 +14,7 @@ from .generic_44_key import Generic44KeyCode
 __all__ = [
     "BaseGenericLEDCode",
     "Generic6KeyCode",
+    "Generic8KeyCode",
     "Generic10KeyB708Code",
     "Generic10KeyCode",
     "Generic13KeyCode",
