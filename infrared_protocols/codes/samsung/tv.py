@@ -5,6 +5,8 @@ from enum import IntEnum, unique
 from ...commands import Command
 from ...commands.samsung import Samsung32Command
 
+SAMSUNG_TV_ADDRESS = 0x07
+
 
 @unique
 class SamsungTVCode(IntEnum):
@@ -63,7 +65,7 @@ class SamsungTVCode(IntEnum):
     def to_command(self, repeat_count: int = 0) -> Command:
         """Build a Samsung32 command for this Samsung TV code."""
         return Samsung32Command(
-            address=0x07,
+            address=SAMSUNG_TV_ADDRESS,
             command=self.value,
             repeat_count=repeat_count,
         )
