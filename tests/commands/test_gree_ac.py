@@ -10,6 +10,8 @@ from infrared_protocols.commands.gree_ac import (
     GreeAcFreshAir,
     GreeAcMode,
     GreeYap1fCommand,
+    GreeYap1fHorizontalSwing,
+    GreeYap1fVerticalSwing,
 )
 
 # Physical-layer constants are duplicated here rather than imported
@@ -753,20 +755,7 @@ def test_timer_hours_out_of_range(timer_hours: float, match: str) -> None:
 
 
 _YAP1F_FRAME_TIMINGS = 2 + 2 * _FRAME_A_BITS + 1 + 1 + 2 * _FRAME_B_BITS + 1
-_YAP1F_ONE_THRESHOLD = (1580 + 516) // 2
-
-
-def _yap1f_extract_frames(timings: list[int]) -> tuple[str, str]:
-    """Pull block A and block B bitstrings out of the leading YAP1F pair."""
-    frame_a = "".join(
-        "1" if abs(timings[3 + 2 * i]) > _YAP1F_ONE_THRESHOLD else "0"
-        for i in range(_FRAME_A_BITS)
-    )
-    frame_b = "".join(
-        "1" if abs(timings[_FRAME_B_START + 1 + 2 * i]) > _YAP1F_ONE_THRESHOLD else "0"
-        for i in range(_FRAME_B_BITS)
-    )
-    return frame_a, frame_b
+_YAP1F_PAIR_GAP = 40000
 
 
 def _bytes_of(bits: str) -> list[int]:
@@ -793,25 +782,49 @@ def _yap1f_timings_from_bits(frame_a: list[int], frame_b: list[int]) -> list[int
     fixed_b[31] = 1
 
     def encode(bits: list[int], *, leader: bool) -> list[int]:
-        out = [8796, -4365] if leader else []
+        out = [_LEADER_MARK, -_LEADER_SPACE] if leader else []
         for b in bits:
-            out.extend([673, -(1580 if b else 516)])
-        out.append(673)
+            out.extend([_BIT_MARK, -(_BIT_ONE_SPACE if b else _BIT_ZERO_SPACE)])
+        out.append(_BIT_MARK)
         return out
 
     return [
         *encode(frame_a, leader=True),
-        -19500,
+        -_FRAME_GAP,
         *encode(frame_b, leader=False),
-        -39000,
+        -_YAP1F_PAIR_GAP,
         *encode(fixed_a, leader=True),
-        -19500,
+        -_FRAME_GAP,
         *encode(fixed_b, leader=False),
     ]
 
 
+def _split_captures(raw: list[int], *, idle: int = 10000) -> list[list[int]]:
+    """Model a receiver reporting its configured idle space at the end of each burst."""
+    result: list[list[int]] = []
+    start = 0
+    for index, duration in enumerate(raw):
+        if duration <= -idle:
+            result.append([*raw[start:index], -idle])
+            start = index + 1
+    if start < len(raw):
+        body = raw[start:]
+        if body[-1] < 0:
+            body = body[:-1]
+        result.append([*body, -idle])
+    return result
+
+
+def test_yap1f_and_generic_commands_are_siblings() -> None:
+    """GreeYap1fCommand does not subclass GreeAcCommand (contracts differ)."""
+    yap1f = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24)
+    generic = GreeAcCommand(mode=GreeAcMode.COOL, temperature=24)
+    assert not isinstance(yap1f, GreeAcCommand)
+    assert not isinstance(generic, GreeYap1fCommand)
+
+
 def test_yap1f_timing_values_and_gap_boundaries() -> None:
-    """YAP1F timings match captured classes and end at a mark."""
+    """YAP1F timings match standard Gree pulse/space classes and end at a mark."""
     timings = GreeYap1fCommand(
         mode=GreeAcMode.COOL,
         temperature=16,
@@ -819,16 +832,20 @@ def test_yap1f_timing_values_and_gap_boundaries() -> None:
     ).get_raw_timings()
 
     assert len(timings) == 279
-    assert timings[0:2] == [8796, -4365]
-    assert [timings[index] for index in (73, 139, 213)] == [-19500, -39000, -19500]
-    assert timings[-1] == 673
-    assert {value for value in timings if value > 0} == {673, 8796}
+    assert timings[0:2] == [_LEADER_MARK, -_LEADER_SPACE]
+    assert [timings[index] for index in (73, 139, 213)] == [
+        -_FRAME_GAP,
+        -_YAP1F_PAIR_GAP,
+        -_FRAME_GAP,
+    ]
+    assert timings[-1] == _BIT_MARK
+    assert {value for value in timings if value > 0} == {_BIT_MARK, _LEADER_MARK}
     assert {abs(value) for value in timings if value < 0} == {
-        516,
-        1580,
-        4365,
-        19500,
-        39000,
+        _BIT_ZERO_SPACE,
+        _BIT_ONE_SPACE,
+        _LEADER_SPACE,
+        _FRAME_GAP,
+        _YAP1F_PAIR_GAP,
     }
     decoded = GreeYap1fCommand.from_raw_timings(timings)
     assert decoded is not None
@@ -838,7 +855,7 @@ def test_yap1f_timing_values_and_gap_boundaries() -> None:
         GreeAcFanSpeed.HIGH,
     )
     invalid_gap = list(timings)
-    invalid_gap[139] = -19500
+    invalid_gap[139] = -_FRAME_GAP
     assert GreeYap1fCommand.from_raw_timings(invalid_gap) is None
 
 
@@ -888,22 +905,10 @@ _YAP1F_CAPTURED = [
     ),
     pytest.param(
         GreeYap1fCommand(
-            mode=GreeAcMode.AUTO,
-            temperature=25,
-            display=True,
-            anion=True,
-            fresh_air=GreeAcFreshAir.LEVEL_1,
-            ifeel=True,
-        ),
-        "0809605100C60080",
-        id="auto_ifeel",
-    ),
-    pytest.param(
-        GreeYap1fCommand(
             mode=GreeAcMode.COOL,
             temperature=25,
             swing_v=True,
-            swing_v_position=1,
+            swing_v_position=GreeYap1fVerticalSwing.FULL_SWING,
             display=True,
             blow=True,
             anion=True,
@@ -917,7 +922,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.COOL,
             temperature=25,
             swing_v=True,
-            swing_v_position=1,
+            swing_v_position=GreeYap1fVerticalSwing.FULL_SWING,
             display=False,
             blow=True,
             anion=True,
@@ -944,7 +949,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.FAN_ONLY,
             temperature=28,
             swing_v=True,
-            swing_v_position=1,
+            swing_v_position=GreeYap1fVerticalSwing.FULL_SWING,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1023,7 +1028,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.HEAT,
             temperature=16,
             swing_v=True,
-            swing_v_position=1,
+            swing_v_position=GreeYap1fVerticalSwing.FULL_SWING,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1036,7 +1041,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.HEAT,
             temperature=16,
             swing_v=False,
-            swing_v_position=2,
+            swing_v_position=GreeYap1fVerticalSwing.POSITION_1,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1049,7 +1054,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.HEAT,
             temperature=16,
             swing_v=False,
-            swing_v_position=3,
+            swing_v_position=GreeYap1fVerticalSwing.POSITION_2,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1062,7 +1067,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.HEAT,
             temperature=16,
             swing_v=False,
-            swing_v_position=4,
+            swing_v_position=GreeYap1fVerticalSwing.POSITION_3,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1075,7 +1080,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.HEAT,
             temperature=16,
             swing_v=False,
-            swing_v_position=5,
+            swing_v_position=GreeYap1fVerticalSwing.POSITION_4,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1088,7 +1093,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.HEAT,
             temperature=16,
             swing_v=False,
-            swing_v_position=6,
+            swing_v_position=GreeYap1fVerticalSwing.POSITION_5,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1101,7 +1106,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.HEAT,
             temperature=16,
             swing_v=True,
-            swing_v_position=7,
+            swing_v_position=GreeYap1fVerticalSwing.LOW_SWING,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1114,7 +1119,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.HEAT,
             temperature=16,
             swing_v=True,
-            swing_v_position=9,
+            swing_v_position=GreeYap1fVerticalSwing.MIDDLE_SWING,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1127,7 +1132,7 @@ _YAP1F_CAPTURED = [
             mode=GreeAcMode.HEAT,
             temperature=16,
             swing_v=True,
-            swing_v_position=11,
+            swing_v_position=GreeYap1fVerticalSwing.HIGH_SWING,
             display=False,
             anion=True,
             fresh_air=GreeAcFreshAir.LEVEL_1,
@@ -1193,13 +1198,17 @@ def test_yap1f_matches_captured_first_frame(
     """The YAP1F encoder reproduces captured remote state frames byte for byte."""
     timings = command.get_raw_timings()
     assert len(timings) == 279
-    assert [timings[index] for index in (73, 139, 213)] == [-19500, -39000, -19500]
+    assert [timings[index] for index in (73, 139, 213)] == [
+        -_FRAME_GAP,
+        -_YAP1F_PAIR_GAP,
+        -_FRAME_GAP,
+    ]
     assert timings[-1] > 0
-    frame_a, frame_b = _yap1f_extract_frames(timings[:_YAP1F_FRAME_TIMINGS])
+    frame_a, frame_b = _extract_frames(timings[:_YAP1F_FRAME_TIMINGS])
     encoded = bytes(_bytes_of(frame_a) + _bytes_of(frame_b))
     assert encoded == bytes.fromhex(frame1)
     assert [int(bit) for bit in frame_a[32:35]] == [0, 1, 0]
-    fixed_a, fixed_b = _yap1f_extract_frames(timings[_YAP1F_FRAME_TIMINGS + 1 :])
+    fixed_a, fixed_b = _extract_frames(timings[_YAP1F_FRAME_TIMINGS + 1 :])
     assert bytes(_bytes_of(fixed_a) + _bytes_of(fixed_b)) == bytes.fromhex(
         "000000A0000000A0"
     )
@@ -1223,7 +1232,7 @@ def test_yap1f_fahrenheit_setpoint_roundtrips(temperature: int) -> None:
 def test_yap1f_fahrenheit_extra_degree_uses_byte_three_bit_two() -> None:
     """The extra-degree flag maps to block A bit 26."""
     command = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=72, is_fahrenheit=True)
-    frame_a, _ = _yap1f_extract_frames(command.get_raw_timings())
+    frame_a, _ = _extract_frames(command.get_raw_timings())
 
     assert frame_a[26] == "1"
 
@@ -1276,31 +1285,30 @@ def test_yap1f_rejects_unproducible_temperature_encodings(
             id="is-fahrenheit",
         ),
         pytest.param(
-            "econo",
-            True,
-            1,
-            26,
-            1,
-            GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, econo=True),
-            id="econo",
-        ),
-        pytest.param(
             "swing_h_position",
-            6,
+            GreeYap1fHorizontalSwing.MAX_RIGHT,
             1,
             4,
             4,
-            GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, swing_h_position=6),
+            GreeYap1fCommand(
+                mode=GreeAcMode.COOL,
+                temperature=24,
+                swing_h_position=GreeYap1fHorizontalSwing.MAX_RIGHT,
+            ),
             id="horizontal-swing",
         ),
         pytest.param(
-            "display_temp",
-            3,
+            "swing_v_position",
+            GreeYap1fVerticalSwing.POSITION_3,
             1,
-            8,
-            2,
-            GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, display_temp=3),
-            id="display-temp",
+            0,
+            4,
+            GreeYap1fCommand(
+                mode=GreeAcMode.COOL,
+                temperature=24,
+                swing_v_position=GreeYap1fVerticalSwing.POSITION_3,
+            ),
+            id="vertical-swing",
         ),
     ],
 )
@@ -1313,157 +1321,207 @@ def test_yap1f_fields_roundtrip_and_match_wire_bits(
     command: GreeYap1fCommand,
 ) -> None:
     """YAP1F-specific options occupy their documented bit positions and round-trip."""
-    frame_a, frame_b = _yap1f_extract_frames(command.get_raw_timings())
+    frame_a, frame_b = _extract_frames(command.get_raw_timings())
     result = GreeYap1fCommand.from_raw_timings(command.get_raw_timings())
 
     assert result is not None
     assert getattr(result, field) == value
-    assert _bits_to_int_lsb((frame_a, frame_b)[frame_index], bit, width) == value
+    assert _bits_to_int_lsb((frame_a, frame_b)[frame_index], bit, width) == int(value)
 
 
 def test_yap1f_horizontal_swing_position_uses_checksum_bits() -> None:
     """The horizontal field contributes to block B checksum bits."""
     base = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24)
-    right = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, swing_h_position=6)
-    base_b = _yap1f_extract_frames(base.get_raw_timings())[1]
-    right_b = _yap1f_extract_frames(right.get_raw_timings())[1]
+    right = GreeYap1fCommand(
+        mode=GreeAcMode.COOL,
+        temperature=24,
+        swing_h_position=GreeYap1fHorizontalSwing.MAX_RIGHT,
+    )
+    base_b = _extract_frames(base.get_raw_timings())[1]
+    right_b = _extract_frames(right.get_raw_timings())[1]
 
-    assert _bits_to_int_lsb(right_b, 4, 4) == 6
+    assert _bits_to_int_lsb(right_b, 4, 4) == GreeYap1fHorizontalSwing.MAX_RIGHT
     assert right_b[28:] != base_b[28:]
 
 
-_YAP1F_ECONO_BLOCK_B = {
-    False: "00000000 00000011 00000000 00001110",
-    True: "00000000 00000011 00000000 00101110",
-}
+@pytest.mark.parametrize(
+    ("frame_a_bit", "frame_b_bit"),
+    [
+        pytest.param(15, None, id="timer-enabled-bit"),
+        pytest.param(12, None, id="timer-half-bit"),
+        pytest.param(None, 8, id="non-default-display-temp"),
+        pytest.param(None, 10, id="ifeel-bit"),
+        pytest.param(None, 26, id="econo-bit"),
+    ],
+)
+def test_yap1f_rejects_unscoped_extension_bits(
+    frame_a_bit: int | None, frame_b_bit: int | None
+) -> None:
+    """Checksum-valid frames with timer, display_temp, ifeel, or econo return None."""
+    frame_a = [0] * _FRAME_A_BITS
+    frame_a[0] = 1
+    frame_a[3] = 1
+    for idx in (28, 30, 33):
+        frame_a[idx] = 1
+    if frame_a_bit is not None:
+        frame_a[frame_a_bit] = 1
 
+    frame_b = [0] * _FRAME_B_BITS
+    for i, b in enumerate([0, 1, 0, 0, 0, 0, 1, 1]):  # 0xC2
+        frame_b[8 + i] = b
+    if frame_b_bit is not None:
+        frame_b[frame_b_bit] ^= 1
 
-@pytest.mark.parametrize("econo", [False, True])
-def test_yap1f_econo_matches_captured_block_b(econo: bool) -> None:
-    """Encoding econo (8 C absence in heat mode) reproduces captured block B."""
-    command = GreeYap1fCommand(
-        mode=GreeAcMode.HEAT,
-        temperature=28,
-        timer_hours=9.5,
-        display=True,
-        anion=True,
-        display_temp=0,
-        econo=econo,
+    assert (
+        GreeYap1fCommand.from_raw_timings(_yap1f_timings_from_bits(frame_a, frame_b))
+        is None
     )
-    _, frame_b = _yap1f_extract_frames(command.get_raw_timings()[:_YAP1F_FRAME_TIMINGS])
-    assert bytes(_bytes_of(frame_b)) == bytes(
-        _bytes_of("".join(_YAP1F_ECONO_BLOCK_B[econo].split()))
-    )
-    assert frame_b[28:] == "1110"
 
-    decoded = GreeYap1fCommand.from_raw_timings(command.get_raw_timings())
-    assert decoded is not None
-    assert decoded.econo is econo
-    assert decoded.mode is GreeAcMode.HEAT
-    assert decoded.temperature == 28
-    assert decoded.timer_hours == 9.5
+
+def test_yap1f_swing_axes_behave_symmetrically() -> None:
+    """swing_h defaults to False and resolves identically to swing_v."""
+    h_active = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, swing_h=True)
+    assert h_active.swing_h is True
+    assert h_active.swing_h_position is GreeYap1fHorizontalSwing.FULL_SWING
+
+    h_latched = GreeYap1fCommand(
+        mode=GreeAcMode.COOL,
+        temperature=24,
+        swing_h_position=GreeYap1fHorizontalSwing.FULL_SWING,
+    )
+    assert h_latched.swing_h is False
+    assert h_latched.swing_h_position is GreeYap1fHorizontalSwing.FULL_SWING
+
+    both_latched = GreeYap1fCommand(
+        mode=GreeAcMode.COOL,
+        temperature=24,
+        swing_v_position=GreeYap1fVerticalSwing.FULL_SWING,
+        swing_h_position=GreeYap1fHorizontalSwing.FULL_SWING,
+    )
+    assert both_latched.swing_v is False
+    assert both_latched.swing_h is False
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("swing_v", "swing_v_position", "swing_h", "swing_h_position"),
     [
         pytest.param(
-            {
-                "swing_v": False,
-                "swing_v_position": 5,
-                "swing_h": True,
-                "swing_h_position": 1,
-            },
+            False,
+            GreeYap1fVerticalSwing.POSITION_4,
+            True,
+            GreeYap1fHorizontalSwing.FULL_SWING,
             id="fixed_v5_active_h1",
         ),
         pytest.param(
-            {
-                "swing_v": False,
-                "swing_v_position": 3,
-                "swing_h": True,
-                "swing_h_position": 1,
-            },
+            False,
+            GreeYap1fVerticalSwing.POSITION_2,
+            True,
+            GreeYap1fHorizontalSwing.FULL_SWING,
             id="fixed_v3_active_h1",
         ),
         pytest.param(
-            {
-                "swing_v": True,
-                "swing_v_position": 1,
-                "swing_h": True,
-                "swing_h_position": 1,
-            },
+            True,
+            GreeYap1fVerticalSwing.FULL_SWING,
+            True,
+            GreeYap1fHorizontalSwing.FULL_SWING,
             id="both_v1_h1",
         ),
         pytest.param(
-            {
-                "swing_v": True,
-                "swing_v_position": 9,
-                "swing_h": True,
-                "swing_h_position": 13,
-            },
+            True,
+            GreeYap1fVerticalSwing.MIDDLE_SWING,
+            True,
+            GreeYap1fHorizontalSwing.SWING_13,
             id="both_v9_h13",
         ),
         pytest.param(
-            {
-                "swing_v": False,
-                "swing_v_position": 3,
-                "swing_h": False,
-                "swing_h_position": 1,
-            },
+            False,
+            GreeYap1fVerticalSwing.POSITION_2,
+            False,
+            GreeYap1fHorizontalSwing.FULL_SWING,
             id="latched_off_v3_h1",
         ),
         pytest.param(
-            {
-                "swing_v": False,
-                "swing_v_position": 9,
-                "swing_h": False,
-                "swing_h_position": 12,
-            },
+            False,
+            GreeYap1fVerticalSwing.MIDDLE_SWING,
+            False,
+            GreeYap1fHorizontalSwing.POSITION_12,
             id="latched_off_v9_h12",
         ),
     ],
 )
-def test_yap1f_mixed_axis_swing_roundtrips(kwargs: dict[str, object]) -> None:
+def test_yap1f_mixed_axis_swing_roundtrips(
+    swing_v: bool,
+    swing_v_position: GreeYap1fVerticalSwing,
+    swing_h: bool,
+    swing_h_position: GreeYap1fHorizontalSwing,
+) -> None:
     """Mixed-axis YAP1F swing flags and positions round-trip accurately."""
-    command = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, **kwargs)  # type: ignore[arg-type]
+    command = GreeYap1fCommand(
+        mode=GreeAcMode.COOL,
+        temperature=24,
+        swing_v=swing_v,
+        swing_v_position=swing_v_position,
+        swing_h=swing_h,
+        swing_h_position=swing_h_position,
+    )
     decoded = GreeYap1fCommand.from_raw_timings(command.get_raw_timings())
     assert decoded is not None
-    for key, expected in kwargs.items():
-        assert getattr(decoded, key) == expected
+    assert (
+        decoded.swing_v,
+        decoded.swing_v_position,
+        decoded.swing_h,
+        decoded.swing_h_position,
+    ) == (swing_v, swing_v_position, swing_h, swing_h_position)
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("swing_v", "swing_v_position", "swing_h", "swing_h_position"),
     [
-        pytest.param({"swing_v": True, "swing_v_position": 0}, id="v_true_pos_0"),
-        pytest.param({"swing_v": True, "swing_v_position": 3}, id="v_true_pos_3"),
-        pytest.param({"swing_h": True, "swing_h_position": 0}, id="h_true_pos_0"),
-        pytest.param({"swing_h": True, "swing_h_position": 5}, id="h_true_pos_5"),
-        pytest.param({"swing_h": True, "swing_h_position": 12}, id="h_true_pos_12"),
+        pytest.param(True, GreeYap1fVerticalSwing.STOP, False, None, id="v_true_pos_0"),
         pytest.param(
-            {
-                "swing_v": False,
-                "swing_v_position": 9,
-                "swing_h": True,
-                "swing_h_position": 1,
-            },
+            True, GreeYap1fVerticalSwing.POSITION_2, False, None, id="v_true_pos_3"
+        ),
+        pytest.param(
+            False, None, True, GreeYap1fHorizontalSwing.STOP, id="h_true_pos_0"
+        ),
+        pytest.param(
+            False, None, True, GreeYap1fHorizontalSwing.RIGHT, id="h_true_pos_5"
+        ),
+        pytest.param(
+            False, None, True, GreeYap1fHorizontalSwing.POSITION_12, id="h_true_pos_12"
+        ),
+        pytest.param(
+            False,
+            GreeYap1fVerticalSwing.MIDDLE_SWING,
+            True,
+            GreeYap1fHorizontalSwing.FULL_SWING,
             id="v_false_active_pos_with_h_true",
         ),
         pytest.param(
-            {
-                "swing_v": True,
-                "swing_v_position": 1,
-                "swing_h": False,
-                "swing_h_position": 1,
-            },
+            True,
+            GreeYap1fVerticalSwing.FULL_SWING,
+            False,
+            GreeYap1fHorizontalSwing.FULL_SWING,
             id="h_false_active_pos_with_v_true",
         ),
     ],
 )
-def test_yap1f_contradictory_swing_raises(kwargs: dict[str, object]) -> None:
+def test_yap1f_contradictory_swing_raises(
+    swing_v: bool,
+    swing_v_position: GreeYap1fVerticalSwing | None,
+    swing_h: bool,
+    swing_h_position: GreeYap1fHorizontalSwing | None,
+) -> None:
     """Contradictory swing boolean and position combinations raise ValueError."""
     with pytest.raises(ValueError, match="conflicts"):
-        GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, **kwargs)  # type: ignore[arg-type]
+        GreeYap1fCommand(
+            mode=GreeAcMode.COOL,
+            temperature=24,
+            swing_v=swing_v,
+            swing_v_position=swing_v_position,
+            swing_h=swing_h,
+            swing_h_position=swing_h_position,
+        )
 
 
 @pytest.mark.parametrize("swing_h_position", [7, 8, 9, 10, 11, 14, 15])
@@ -1529,50 +1587,60 @@ def test_yap1f_rejects_swing_bit_without_active_axis() -> None:
     )
 
 
-def test_yap1f_timer_companion_requires_timer_hours() -> None:
-    """timer_companion cannot be set when timer_hours is None."""
-    with pytest.raises(ValueError, match="timer_companion requires timer_hours"):
-        GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, timer_companion=0)
-
-    # Also rejected when decoding a 6-burst signal whose timer-enabled bit is 0.
-    base = GreeYap1fCommand(
-        mode=GreeAcMode.COOL,
-        temperature=24,
-        timer_hours=1.0,
-        timer_companion=0x0C2000A,
-    ).get_raw_timings()
-    # Clear timer-enabled bit (15) in both state_a and companion_a while keeping
-    # checksums valid by setting timer_hours=None via raw frame mutation.
-    state_a = [
-        1 if abs(base[3 + 2 * i]) > _YAP1F_ONE_THRESHOLD else 0
-        for i in range(_FRAME_A_BITS)
-    ]
-    state_a[15] = 0
-    state_a[16] = 0
-    state_b = [
-        1 if abs(base[75 + 2 * i]) > _YAP1F_ONE_THRESHOLD else 0
-        for i in range(_FRAME_B_BITS)
-    ]
-    timings_4 = _yap1f_timings_from_bits(state_a, state_b)
-    # Splice a companion pair with cleared timer bits between state and fixed.
-    comp_a = list(state_a)
-    comp_a[28] = 0
-    comp_a[29] = 1
-    comp_b = [0] * _FRAME_B_BITS
-    comp_pair = _yap1f_timings_from_bits(comp_a, comp_b)[:139]
-    six_burst = [*timings_4[:139], -19500, *comp_pair, -39000, *timings_4[140:]]
-    assert GreeYap1fCommand.from_raw_timings(six_burst) is None
-
-
 def test_yap1f_rejects_generic_timings() -> None:
     """YAP1F decoder rejects 2-burst generic YB1F2 timings."""
     generic = GreeAcCommand(mode=GreeAcMode.COOL, temperature=24).get_raw_timings()
     assert GreeYap1fCommand.from_raw_timings(generic) is None
 
 
-def test_yap1f_accepts_trailing_receiver_idle() -> None:
-    """YAP1F decoder accepts an appended receiver idle space after the final mark."""
+def test_yap1f_trailing_receiver_idle() -> None:
+    """YAP1F decoder accepts a trailing receiver idle space and rejects short spaces."""
     timings = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24).get_raw_timings()
-    decoded = GreeYap1fCommand.from_raw_timings([*timings, -19500])
+    decoded = GreeYap1fCommand.from_raw_timings([*timings, -19980])
     assert decoded is not None
     assert (decoded.mode, decoded.temperature) == (GreeAcMode.COOL, 24)
+    assert GreeYap1fCommand.from_raw_timings([*timings, -500]) is None
+
+
+@pytest.mark.parametrize("idle", [4000, 5000, 10000, 20000, 30000, 40000])
+def test_yap1f_from_raw_captures(idle: int) -> None:
+    """Split YAP1F bursts decode across receiver idle thresholds."""
+    command = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, swing_v=True)
+    raw = command.get_raw_timings()
+    captures = _split_captures(raw, idle=idle)
+    decoded = GreeYap1fCommand.from_raw_captures(captures, idle=idle)
+    assert decoded is not None
+    assert decoded.get_raw_timings() == raw
+    assert GreeYap1fCommand.from_raw_captures([raw], idle=idle) is not None
+    assert GreeYap1fCommand.from_raw_captures(captures[:-1], idle=idle) is None
+    captures[-1][0] = 0
+    assert GreeYap1fCommand.from_raw_captures(captures, idle=idle) is None
+
+
+@pytest.mark.parametrize(
+    ("scale", "idle", "expected_bursts"),
+    [
+        pytest.param(1.08, 21000, 4, id="stretched-splits-intra-pair"),
+        pytest.param(1.08, 42000, 2, id="stretched-splits-inter-pair"),
+        pytest.param(0.92, 19000, 2, id="shortened-splits-inter-pair-only"),
+        pytest.param(0.92, 40000, 1, id="shortened-stays-single-capture"),
+    ],
+)
+def test_yap1f_from_raw_captures_jitter_near_split_threshold(
+    scale: float, idle: int, expected_bursts: int
+) -> None:
+    """Clock drift near the receiver idle timeout still reassembles one YAP1F press."""
+    command = GreeYap1fCommand(mode=GreeAcMode.HEAT, temperature=22)
+    raw = [round(t * scale) for t in command.get_raw_timings()]
+    captures = _split_captures(raw, idle=idle)
+    assert len(captures) == expected_bursts
+    decoded = GreeYap1fCommand.from_raw_captures(captures, idle=idle)
+    assert decoded is not None
+    assert (decoded.mode, decoded.temperature) == (GreeAcMode.HEAT, 22)
+
+
+def test_yap1f_from_raw_captures_invalid_inputs() -> None:
+    """Empty capture lists return None and idle timeouts below 3 ms raise ValueError."""
+    assert GreeYap1fCommand.from_raw_captures([]) is None
+    with pytest.raises(ValueError, match="3000"):
+        GreeYap1fCommand.from_raw_captures([], idle=2999)

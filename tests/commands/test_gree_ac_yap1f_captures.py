@@ -10,15 +10,18 @@ from infrared_protocols.commands.gree_ac import (
     GreeAcFanSpeed,
     GreeAcMode,
     GreeYap1fCommand,
+    GreeYap1fHorizontalSwing,
+    GreeYap1fVerticalSwing,
 )
 
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "gree_yap1f_captures.json"
 
-_LEADER_MARK = 8796
-_LEADER_SPACE = 4365
-_BIT_MARK = 673
-_BIT_ONE_SPACE = 1580
-_BIT_ZERO_SPACE = 516
+_LEADER_MARK = 9000
+_LEADER_SPACE = 4500
+_BIT_MARK = 620
+_BIT_ONE_SPACE = 1600
+_BIT_ZERO_SPACE = 540
+_TOLERANCE = 0.35
 _BIT_TOLERANCE = 350
 _BURST_GAP = 10000
 _FRAME_A_BITS = 35
@@ -34,25 +37,26 @@ class _CompleteCapture(TypedDict):
     vertical_position: NotRequired[int]
 
 
+class _UnimplementedVariantCapture(TypedDict):
+    id: str
+    timings: list[int]
+    state_bytes: str
+    continuation_bytes: str
+    note: str
+
+
 class _FragmentCapture(TypedDict):
     id: str
     timings: list[int]
     burst_lengths: list[int]
 
 
-class _IntactPrimaryCapture(TypedDict):
-    id: str
-    primary_timings: list[int]
-    expected_bytes: str
-    vertical_position: int
-
-
 _DATA = json.loads(_FIXTURE.read_text(encoding="utf-8"))
 _COMPLETE: list[_CompleteCapture] = _DATA["complete"]
+_UNIMPLEMENTED: list[_UnimplementedVariantCapture] = _DATA["unimplemented_variants"]
 _FRAGMENTS: list[_FragmentCapture] = _DATA["fragments"]
-_INTACT_PRIMARY: list[_IntactPrimaryCapture] = _DATA["intact_primary"]
 _TIMINGS_BY_ID: dict[str, list[int]] = {
-    item["id"]: item["timings"] for item in (*_COMPLETE, *_FRAGMENTS)
+    item["id"]: item["timings"] for item in (*_COMPLETE, *_UNIMPLEMENTED, *_FRAGMENTS)
 }
 
 
@@ -68,11 +72,34 @@ def _split_bursts(timings: list[int]) -> list[list[int]]:
     return [burst for burst in bursts if burst]
 
 
+def _split_receiver_captures(
+    timings: list[int], *, idle: int = 10000
+) -> list[list[int]]:
+    """Model ESPHome receiver captures terminated by the configured idle space."""
+    captures: list[list[int]] = []
+    start = 0
+    for index, duration in enumerate(timings):
+        if duration <= -idle:
+            captures.append([*timings[start:index], -idle])
+            start = index + 1
+    if start < len(timings):
+        body = timings[start:]
+        if body[-1] < 0:
+            body = body[:-1]
+        captures.append([*body, -idle])
+    return captures
+
+
+def _is_close(actual: int, expected: int) -> bool:
+    margin = expected * _TOLERANCE
+    return expected - margin <= actual <= expected + margin
+
+
 def _decode_frame(burst: list[int], *, leader: bool, bits: int) -> str | None:
     """Strictly decode one burst to a bitstring, or None on any bad timing."""
     if leader and (
-        abs(burst[0] - _LEADER_MARK) > _BIT_TOLERANCE
-        or abs(abs(burst[1]) - _LEADER_SPACE) > _BIT_TOLERANCE
+        not _is_close(burst[0], _LEADER_MARK)
+        or not _is_close(abs(burst[1]), _LEADER_SPACE)
     ):
         return None
     offset = 2 if leader else 0
@@ -99,17 +126,20 @@ def _frame_bytes(bits: str) -> bytes:
     )
 
 
-def _companion_tag(state_a: bytes) -> bytes:
-    """Return the expected companion block A for a state block A."""
-    tagged = bytearray(state_a)
-    tagged[3] = (tagged[3] & ~0x10) | 0x20
-    return bytes(tagged)
+def _pair_checksum(pair: bytes) -> int:
+    """Compute the 4-bit Gree checksum nibble over an 8-byte pair."""
+    total = (
+        10
+        + sum(value & 0xF for value in pair[:4])
+        + sum(value >> 4 for value in pair[4:7])
+    )
+    return total & 0xF
 
 
 def _encoder_pair(command: GreeYap1fCommand) -> bytes:
     """Return the encoder's first-pair bytes for a command."""
     timings = command.get_raw_timings()
-    assert len(timings) in (279, 419)
+    assert len(timings) == 279
     frame_a = _decode_frame(timings[:74], leader=True, bits=_FRAME_A_BITS)
     frame_b = _decode_frame(timings[74 : 74 + 66], leader=False, bits=_FRAME_B_BITS)
     assert frame_a is not None and frame_b is not None
@@ -120,313 +150,42 @@ def _timings_for(capture_id: str) -> list[int]:
     return _TIMINGS_BY_ID[capture_id]
 
 
-def _command_cool16(**overrides: object) -> GreeYap1fCommand:
-    params: dict[str, object] = {
-        "power": True,
-        "mode": GreeAcMode.COOL,
-        "temperature": 16,
-        "fan": GreeAcFanSpeed.AUTO,
-        "timer_hours": 9.0,
-        "display": True,
-        "anion": True,
-        "blow": True,
-        "display_temp": 0,
-        "econo": True,
-    }
-    params.update(overrides)
-    return GreeYap1fCommand(**params)  # type: ignore[arg-type]
-
-
-_SWING_H_ACTIVE: dict[str, object] = {
-    "swing_v": False,
-    "swing_v_position": 0,
-    "swing_h": True,
-    "swing_h_position": 1,
-}
-
-
-_MAPPED_WITH_COMPANION = [
-    pytest.param(
-        "capture_002",
-        "0980e95005c00084",
-        _command_cool16(swing_v=False, swing_v_position=5),
-        "000a00c2",
-        id="econo_pos5",
-    ),
-    pytest.param(
-        "capture_004",
-        "0980e95005c00084",
-        _command_cool16(swing_v=False, swing_v_position=5),
-        "000a00c2",
-        id="econo_pos5_repeat",
-    ),
-    pytest.param(
-        "capture_005",
-        "1980e95005c00080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW, econo=False, swing_v=False, swing_v_position=5
-        ),
-        "000a00c2",
-        id="fan_low_pos5",
-    ),
-    pytest.param(
-        "capture_006",
-        "0980e95005c00084",
-        _command_cool16(swing_v=False, swing_v_position=5),
-        "000a00c2",
-        id="econo_pos5_reapply",
-    ),
-    pytest.param(
-        "capture_008",
-        "4980e95001c00084",
-        _command_cool16(swing_v=True, swing_v_position=1),
-        "000a00c2",
-        id="swing_v_sweep",
-    ),
-    pytest.param(
-        "capture_009",
-        "0980e95000c00084",
-        _command_cool16(swing_v=False, swing_v_position=0),
-        "ff0900b2",
-        id="swing_v_off",
-    ),
-    pytest.param(
-        "capture_010",
-        "4980e95001c00084",
-        _command_cool16(swing_v=True, swing_v_position=1),
-        "ff0900b2",
-        id="swing_v_sweep_on",
-    ),
-    pytest.param(
-        "capture_017",
-        "4980e95001c00084",
-        _command_cool16(swing_v=True, swing_v_position=1),
-        "ff0900b2",
-        id="swing_v_wrap_sweep",
-    ),
-    pytest.param(
-        "capture_018",
-        "0980e95000c00084",
-        _command_cool16(swing_v=False, swing_v_position=0),
-        "ff0900b2",
-        id="swing_v_park",
-    ),
-    pytest.param(
-        "capture_019",
-        "1980e95000c10080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            swing_v=False,
-            swing_v_position=0,
-            display_temp=1,
-        ),
-        "ff0900b2",
-        id="display_temp_1",
-    ),
-    pytest.param(
-        "capture_020",
-        "5980e95010c10090",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            **_SWING_H_ACTIVE,
-            display_temp=1,
-        ),
-        "ff0900b2",
-        id="swing_h_on",
-    ),
-    pytest.param(
-        "capture_022",
-        "5990e85010c20080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            display_temp=2,
-        ),
-        "fe0900a2",
-        id="timer_8_5h_display_2",
-    ),
-    pytest.param(
-        "capture_023",
-        "5990e85010c00080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            display_temp=0,
-        ),
-        "fe0900a2",
-        id="display_temp_0",
-    ),
-    pytest.param(
-        "capture_024",
-        "5990e85010c10080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            display_temp=1,
-        ),
-        "fe0900a2",
-        id="display_temp_1_timer",
-    ),
-    pytest.param(
-        "capture_025",
-        "5990e85010c20080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            display_temp=2,
-        ),
-        "fe0900a2",
-        id="display_temp_2_timer",
-    ),
-    pytest.param(
-        "capture_027",
-        "5990e85010c20080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            display_temp=2,
-        ),
-        "fe0900a2",
-        id="ifeel_off",
-    ),
-    pytest.param(
-        "capture_028",
-        "5990685010c20080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            blow=False,
-            display_temp=2,
-        ),
-        "fe0900a2",
-        id="xfan_off",
-    ),
-    pytest.param(
-        "capture_029",
-        "5990e85010c20080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            display_temp=2,
-        ),
-        "fe0900a2",
-        id="xfan_on",
-    ),
-    pytest.param(
-        "capture_030",
-        "5990c85010c20080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            display=False,
-            display_temp=2,
-        ),
-        "fd0900a2",
-        id="light_off",
-    ),
-    pytest.param(
-        "capture_031",
-        "5990e85010c20080",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            display_temp=2,
-        ),
-        "fd0900a2",
-        id="light_on",
-    ),
-    pytest.param(
-        "capture_032",
-        "5190a85010c20000",
-        _command_cool16(
-            power=False,
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            anion=False,
-            display_temp=2,
-        ),
-        "fd090022",
-        id="power_off",
-    ),
-    pytest.param(
-        "capture_035",
-        "5990c85810c20000",
-        _command_cool16(
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            temperature=60,
-            is_fahrenheit=True,
-            **_SWING_H_ACTIVE,
-            display=False,
-            display_temp=2,
-        ),
-        "fd090022",
-        id="fahrenheit_60_light_off",
-    ),
-    pytest.param(
-        "capture_038",
-        "5190a85010c20000",
-        _command_cool16(
-            power=False,
-            fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=8.5,
-            **_SWING_H_ACTIVE,
-            anion=False,
-            display_temp=2,
-        ),
-        "fa090022",
-        id="power_off_later",
-    ),
-]
-
 _MAPPED_FOUR_BURST = [
     pytest.param(
         "capture_040",
         "5900e05010c20000",
-        _command_cool16(
+        GreeYap1fCommand(
+            power=True,
+            mode=GreeAcMode.COOL,
+            temperature=16,
             fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=None,
-            **_SWING_H_ACTIVE,
-            display_temp=2,
+            swing_v=False,
+            swing_v_position=GreeYap1fVerticalSwing.STOP,
+            swing_h=True,
+            swing_h_position=GreeYap1fHorizontalSwing.FULL_SWING,
+            display=True,
+            anion=True,
+            blow=True,
         ),
-        id="power_on_no_timer",
+        id="power_on_cool_16_swing_h",
     ),
     pytest.param(
         "capture_041",
         "5900e05010c20000",
-        _command_cool16(
+        GreeYap1fCommand(
+            power=True,
+            mode=GreeAcMode.COOL,
+            temperature=16,
             fan=GreeAcFanSpeed.LOW,
-            econo=False,
-            timer_hours=None,
-            **_SWING_H_ACTIVE,
-            display_temp=2,
+            swing_v=False,
+            swing_v_position=GreeYap1fVerticalSwing.STOP,
+            swing_h=True,
+            swing_h_position=GreeYap1fHorizontalSwing.FULL_SWING,
+            display=True,
+            anion=True,
+            blow=True,
         ),
-        id="repress_no_timer",
+        id="repress_cool_16_swing_h",
     ),
     pytest.param(
         "capture_042",
@@ -437,48 +196,74 @@ _MAPPED_FOUR_BURST = [
             temperature=25,
             fan=GreeAcFanSpeed.LOW,
             swing_v=False,
-            swing_v_position=0,
+            swing_v_position=GreeYap1fVerticalSwing.STOP,
             swing_h=False,
-            swing_h_position=0,
-            timer_hours=None,
+            swing_h_position=GreeYap1fHorizontalSwing.STOP,
             display=True,
             anion=True,
             blow=True,
-            display_temp=2,
-            econo=False,
         ),
         id="mode_dry_25",
     ),
+    pytest.param(
+        "capture_102",
+        "0108a05000c200f0",
+        GreeYap1fCommand(
+            power=False,
+            mode=GreeAcMode.COOL,
+            temperature=24,
+            fan=GreeAcFanSpeed.AUTO,
+            display=True,
+            blow=True,
+        ),
+        id="power_off_retains_mode",
+    ),
+    pytest.param(
+        "capture_108",
+        "0107a05800c20060",
+        GreeYap1fCommand(
+            power=False,
+            mode=GreeAcMode.COOL,
+            temperature=73,
+            is_fahrenheit=True,
+            fan=GreeAcFanSpeed.AUTO,
+            display=True,
+            blow=True,
+        ),
+        id="fahrenheit_73_power_off",
+    ),
+    pytest.param(
+        "capture_114",
+        "0106b05000c200d0",
+        GreeYap1fCommand(
+            power=False,
+            mode=GreeAcMode.COOL,
+            temperature=22,
+            fan=GreeAcFanSpeed.AUTO,
+            turbo=True,
+            display=True,
+            blow=True,
+        ),
+        id="power_off_turbo_22",
+    ),
+    pytest.param(
+        "capture_143",
+        "1906f05004c20050",
+        GreeYap1fCommand(
+            power=True,
+            mode=GreeAcMode.COOL,
+            temperature=22,
+            fan=GreeAcFanSpeed.LOW,
+            swing_v=False,
+            swing_v_position=GreeYap1fVerticalSwing.POSITION_3,
+            turbo=True,
+            display=True,
+            blow=True,
+            anion=True,
+        ),
+        id="fixed_vertical_position_3",
+    ),
 ]
-
-
-@pytest.mark.parametrize(
-    ("capture_id", "pair", "command", "companion_b"), _MAPPED_WITH_COMPANION
-)
-def test_mapped_timer_capture_matches_encoder(
-    capture_id: str,
-    pair: str,
-    command: GreeYap1fCommand,
-    companion_b: str,
-) -> None:
-    """Mapped 6-burst timer captures match state, companion tag, and fixed tail."""
-    bursts = _split_bursts(_timings_for(capture_id))
-    assert len(bursts) == 6
-    state_a = _decode_frame(bursts[0], leader=True, bits=_FRAME_A_BITS)
-    state_b = _decode_frame(bursts[1], leader=False, bits=_FRAME_B_BITS)
-    companion_a = _decode_frame(bursts[2], leader=True, bits=_FRAME_A_BITS)
-    companion_b_bits = _decode_frame(bursts[3], leader=False, bits=_FRAME_B_BITS)
-    fixed_a = _decode_frame(bursts[4], leader=True, bits=_FRAME_A_BITS)
-    fixed_b = _decode_frame(bursts[5], leader=False, bits=_FRAME_B_BITS)
-    assert state_a is not None and state_b is not None
-    assert companion_a is not None and companion_b_bits is not None
-    assert fixed_a is not None and fixed_b is not None
-    assert _frame_bytes(state_a) + _frame_bytes(state_b) == bytes.fromhex(pair)
-    assert _frame_bytes(companion_a) == _companion_tag(bytes.fromhex(pair[:8]))
-    assert _frame_bytes(companion_b_bits) == bytes.fromhex(companion_b)
-    assert _frame_bytes(fixed_a) == bytes.fromhex(_FIXED_A)
-    assert _frame_bytes(fixed_b) == bytes.fromhex(_FIXED_B)
-    assert _encoder_pair(command) == bytes.fromhex(pair)
 
 
 @pytest.mark.parametrize(("capture_id", "pair", "command"), _MAPPED_FOUR_BURST)
@@ -504,20 +289,33 @@ def test_mapped_four_burst_capture_matches_encoder(
 def test_complete_capture_roundtrips_and_preserves_every_frame(
     row: _CompleteCapture,
 ) -> None:
-    """Complete 4- and 6-burst captures decode and re-encode every burst."""
+    """Complete 4-burst captures decode and re-encode every burst."""
     timings = row["timings"]
     original = _split_bursts(timings)
+    assert len(original) == 4
     command = GreeYap1fCommand.from_raw_timings(timings)
     assert command is not None
     assert _encoder_pair(command) == bytes.fromhex(row["expected_bytes"])
     encoded = _split_bursts(command.get_raw_timings())
-    assert len(encoded) == len(original)
+    assert len(encoded) == 4
     for index, (before, after) in enumerate(zip(original, encoded, strict=True)):
         leader = index % 2 == 0
         width = _FRAME_A_BITS if leader else _FRAME_B_BITS
         assert _decode_frame(before, leader=leader, bits=width) == _decode_frame(
             after, leader=leader, bits=width
         )
+
+
+@pytest.mark.parametrize("row", _COMPLETE, ids=lambda row: row["id"])
+def test_complete_captures_decode_when_split_at_default_idle(
+    row: _CompleteCapture,
+) -> None:
+    """Real captures split at ESPHome's 10 ms default idle reassemble cleanly."""
+    captures = _split_receiver_captures(row["timings"], idle=10000)
+    assert len(captures) == 4
+    command = GreeYap1fCommand.from_raw_captures(captures, idle=10000)
+    assert command is not None
+    assert _encoder_pair(command) == bytes.fromhex(row["expected_bytes"])
 
 
 @pytest.mark.parametrize(
@@ -528,8 +326,30 @@ def test_complete_capture_roundtrips_and_preserves_every_frame(
 def test_complete_capture_vertical_position(row: _CompleteCapture) -> None:
     """Decoded vertical vane position matches the labeled capture."""
     command = GreeYap1fCommand.from_raw_timings(row["timings"])
+    vertical_position = row.get("vertical_position")
     assert command is not None
-    assert command.swing_v_position == row.get("vertical_position")
+    assert vertical_position is not None
+    assert command.swing_v_position is GreeYap1fVerticalSwing(vertical_position)
+
+
+@pytest.mark.parametrize("row", _UNIMPLEMENTED, ids=lambda row: row["id"])
+def test_unimplemented_variant_is_rejected(row: _UnimplementedVariantCapture) -> None:
+    """Variant captures with unimplemented tails decode checksums but return None."""
+    bursts = _split_bursts(row["timings"])
+    assert len(bursts) == 4
+    state_a = _decode_frame(bursts[0], leader=True, bits=_FRAME_A_BITS)
+    state_b = _decode_frame(bursts[1], leader=False, bits=_FRAME_B_BITS)
+    cont_a = _decode_frame(bursts[2], leader=True, bits=_FRAME_A_BITS)
+    cont_b = _decode_frame(bursts[3], leader=False, bits=_FRAME_B_BITS)
+    assert state_a is not None and state_b is not None
+    assert cont_a is not None and cont_b is not None
+    state_pair = _frame_bytes(state_a) + _frame_bytes(state_b)
+    cont_pair = _frame_bytes(cont_a) + _frame_bytes(cont_b)
+    assert state_pair == bytes.fromhex(row["state_bytes"])
+    assert cont_pair == bytes.fromhex(row["continuation_bytes"])
+    assert state_pair[7] >> 4 == _pair_checksum(state_pair)
+    assert cont_pair[7] >> 4 == _pair_checksum(cont_pair)
+    assert GreeYap1fCommand.from_raw_timings(row["timings"]) is None
 
 
 @pytest.mark.parametrize("row", _FRAGMENTS, ids=lambda row: row["id"])
@@ -538,34 +358,6 @@ def test_damaged_capture_is_rejected(row: _FragmentCapture) -> None:
     timings = row["timings"]
     assert [len(burst) for burst in _split_bursts(timings)] == row["burst_lengths"]
     assert GreeYap1fCommand.from_raw_timings(timings) is None
-
-
-@pytest.mark.parametrize("row", _INTACT_PRIMARY, ids=lambda row: row["id"])
-def test_intact_primary_pair_proves_position(row: _IntactPrimaryCapture) -> None:
-    """Intact primary pairs decode and re-encode with a valid fixed continuation."""
-    fixed = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=22).get_raw_timings()[
-        140:
-    ]
-    command = GreeYap1fCommand.from_raw_timings(row["primary_timings"] + fixed)
-    assert command is not None
-    assert command.swing_v_position == row.get("vertical_position")
-    assert _encoder_pair(command) == bytes.fromhex(row["expected_bytes"])
-
-
-@pytest.mark.parametrize(
-    "row",
-    [row for row in _COMPLETE if len(_split_bursts(row["timings"])) == 6],
-    ids=lambda row: row["id"],
-)
-def test_companion_tag_rule_holds_for_clean_timer_captures(
-    row: _CompleteCapture,
-) -> None:
-    """Clean 6-burst timer captures set bit 29 and clear bit 28 in companion A."""
-    bursts = _split_bursts(row["timings"])
-    state_a = _decode_frame(bursts[0], leader=True, bits=_FRAME_A_BITS)
-    companion_a = _decode_frame(bursts[2], leader=True, bits=_FRAME_A_BITS)
-    assert state_a is not None and companion_a is not None
-    assert _frame_bytes(companion_a) == _companion_tag(_frame_bytes(state_a))
 
 
 @pytest.mark.parametrize(
