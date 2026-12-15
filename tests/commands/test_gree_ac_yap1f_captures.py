@@ -98,17 +98,19 @@ def _is_close(actual: int, expected: int) -> bool:
 def _decode_frame(burst: list[int], *, leader: bool, bits: int) -> str | None:
     """Strictly decode one burst to a bitstring, or None on any bad timing."""
     if leader and (
-        not _is_close(burst[0], _LEADER_MARK)
-        or not _is_close(abs(burst[1]), _LEADER_SPACE)
+        burst[1] >= 0
+        or not _is_close(burst[0], _LEADER_MARK)
+        or not _is_close(-burst[1], _LEADER_SPACE)
     ):
         return None
     offset = 2 if leader else 0
     out: list[str] = []
     for index in range(bits):
         mark = burst[offset + 2 * index]
-        space = abs(burst[offset + 2 * index + 1])
-        if abs(mark - _BIT_MARK) > _BIT_TOLERANCE:
+        raw_space = burst[offset + 2 * index + 1]
+        if raw_space >= 0 or abs(mark - _BIT_MARK) > _BIT_TOLERANCE:
             return None
+        space = -raw_space
         if abs(space - _BIT_ZERO_SPACE) <= _BIT_TOLERANCE:
             out.append("0")
         elif abs(space - _BIT_ONE_SPACE) <= _BIT_TOLERANCE:
@@ -283,6 +285,41 @@ def test_mapped_four_burst_capture_matches_encoder(
     assert _frame_bytes(fixed_a) == bytes.fromhex(_FIXED_A)
     assert _frame_bytes(fixed_b) == bytes.fromhex(_FIXED_B)
     assert _encoder_pair(command) == bytes.fromhex(pair)
+    decoded = GreeYap1fCommand.from_raw_timings(_timings_for(capture_id))
+    assert decoded is not None
+    assert (
+        decoded.power,
+        decoded.mode,
+        decoded.temperature,
+        decoded.is_fahrenheit,
+        decoded.fan,
+        decoded.swing_v,
+        decoded.swing_v_position,
+        decoded.swing_h,
+        decoded.swing_h_position,
+        decoded.turbo,
+        decoded.display,
+        decoded.blow,
+        decoded.sleep,
+        decoded.anion,
+        decoded.fresh_air,
+    ) == (
+        command.power,
+        command.mode,
+        command.temperature,
+        command.is_fahrenheit,
+        command.fan,
+        command.swing_v,
+        command.swing_v_position,
+        command.swing_h,
+        command.swing_h_position,
+        command.turbo,
+        command.display,
+        command.blow,
+        command.sleep,
+        command.anion,
+        command.fresh_air,
+    )
 
 
 @pytest.mark.parametrize("row", _COMPLETE, ids=lambda row: row["id"])
@@ -298,9 +335,15 @@ def test_complete_capture_roundtrips_and_preserves_every_frame(
     assert _encoder_pair(command) == bytes.fromhex(row["expected_bytes"])
     encoded = _split_bursts(command.get_raw_timings())
     assert len(encoded) == 4
-    for index, (before, after) in enumerate(zip(original, encoded, strict=True)):
-        leader = index % 2 == 0
-        width = _FRAME_A_BITS if leader else _FRAME_B_BITS
+    frame_shapes = (
+        (True, _FRAME_A_BITS),
+        (False, _FRAME_B_BITS),
+        (True, _FRAME_A_BITS),
+        (False, _FRAME_B_BITS),
+    )
+    for before, after, (leader, width) in zip(
+        original, encoded, frame_shapes, strict=True
+    ):
         assert _decode_frame(before, leader=leader, bits=width) == _decode_frame(
             after, leader=leader, bits=width
         )
@@ -350,6 +393,12 @@ def test_unimplemented_variant_is_rejected(row: _UnimplementedVariantCapture) ->
     assert state_pair[7] >> 4 == _pair_checksum(state_pair)
     assert cont_pair[7] >> 4 == _pair_checksum(cont_pair)
     assert GreeYap1fCommand.from_raw_timings(row["timings"]) is None
+    assert (
+        GreeYap1fCommand.from_raw_captures(
+            _split_receiver_captures(row["timings"], idle=10000), idle=10000
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize("row", _FRAGMENTS, ids=lambda row: row["id"])

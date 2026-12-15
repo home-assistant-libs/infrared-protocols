@@ -1326,6 +1326,7 @@ def test_yap1f_fields_roundtrip_and_match_wire_bits(
 
     assert result is not None
     assert getattr(result, field) == value
+    assert type(getattr(result, field)) is type(value)
     assert _bits_to_int_lsb((frame_a, frame_b)[frame_index], bit, width) == int(value)
 
 
@@ -1345,37 +1346,144 @@ def test_yap1f_horizontal_swing_position_uses_checksum_bits() -> None:
 
 
 @pytest.mark.parametrize(
-    ("frame_a_bit", "frame_b_bit"),
+    ("frame_index", "bit"),
     [
-        pytest.param(15, None, id="timer-enabled-bit"),
-        pytest.param(12, None, id="timer-half-bit"),
-        pytest.param(None, 8, id="non-default-display-temp"),
-        pytest.param(None, 10, id="ifeel-bit"),
-        pytest.param(None, 26, id="econo-bit"),
+        pytest.param(0, 12, id="timer-half-bit"),
+        pytest.param(0, 15, id="timer-enabled-bit"),
+        pytest.param(0, 28, id="trailer-bit-28-clear"),
+        pytest.param(0, 29, id="trailer-bit-29-set"),
+        pytest.param(0, 30, id="trailer-bit-30-clear"),
+        pytest.param(0, 31, id="trailer-bit-31-set"),
+        pytest.param(0, 32, id="divider-bit-32-set"),
+        pytest.param(0, 33, id="divider-bit-33-clear"),
+        pytest.param(0, 34, id="divider-bit-34-set"),
+        pytest.param(1, 8, id="non-default-display-temp"),
+        pytest.param(1, 10, id="ifeel-bit"),
+        pytest.param(1, 16, id="reserved-b2-bit"),
+        pytest.param(1, 24, id="reserved-b3-bit"),
+        pytest.param(1, 26, id="econo-bit"),
     ],
 )
-def test_yap1f_rejects_unscoped_extension_bits(
-    frame_a_bit: int | None, frame_b_bit: int | None
+def test_yap1f_rejects_unscoped_or_invalid_fixed_bits(
+    frame_index: int, bit: int
 ) -> None:
-    """Checksum-valid frames with timer, display_temp, ifeel, or econo return None."""
+    """Checksum-valid frames with timer, trailer, or unscoped bits return None."""
     frame_a = [0] * _FRAME_A_BITS
     frame_a[0] = 1
     frame_a[3] = 1
     for idx in (28, 30, 33):
         frame_a[idx] = 1
-    if frame_a_bit is not None:
-        frame_a[frame_a_bit] = 1
 
     frame_b = [0] * _FRAME_B_BITS
     for i, b in enumerate([0, 1, 0, 0, 0, 0, 1, 1]):  # 0xC2
         frame_b[8 + i] = b
-    if frame_b_bit is not None:
-        frame_b[frame_b_bit] ^= 1
+    (frame_a, frame_b)[frame_index][bit] ^= 1
 
     assert (
         GreeYap1fCommand.from_raw_timings(_yap1f_timings_from_bits(frame_a, frame_b))
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("temperature", "is_fahrenheit"),
+    [
+        pytest.param(15, False, id="celsius-below-min"),
+        pytest.param(31, False, id="celsius-above-max"),
+        pytest.param(59, True, id="fahrenheit-below-min"),
+        pytest.param(87, True, id="fahrenheit-above-max"),
+    ],
+)
+def test_yap1f_temperature_out_of_range(temperature: int, is_fahrenheit: bool) -> None:
+    """Out-of-range Celsius and Fahrenheit setpoints raise ValueError."""
+    with pytest.raises(ValueError, match="out of range"):
+        GreeYap1fCommand(
+            mode=GreeAcMode.COOL,
+            temperature=temperature,
+            is_fahrenheit=is_fahrenheit,
+        )
+
+
+@pytest.mark.parametrize("position", list(GreeYap1fVerticalSwing), ids=lambda p: p.name)
+def test_yap1f_all_vertical_positions_roundtrip(
+    position: GreeYap1fVerticalSwing,
+) -> None:
+    """Every GreeYap1fVerticalSwing enum member round-trips with enum identity."""
+    command = GreeYap1fCommand(
+        mode=GreeAcMode.COOL,
+        temperature=24,
+        swing_v=False,
+        swing_v_position=position,
+    )
+    decoded = GreeYap1fCommand.from_raw_timings(command.get_raw_timings())
+    assert decoded is not None
+    assert decoded.swing_v is False
+    assert decoded.swing_v_position is position
+
+
+@pytest.mark.parametrize(
+    "position", list(GreeYap1fHorizontalSwing), ids=lambda p: p.name
+)
+def test_yap1f_all_horizontal_positions_roundtrip(
+    position: GreeYap1fHorizontalSwing,
+) -> None:
+    """Every GreeYap1fHorizontalSwing enum member round-trips with enum identity."""
+    command = GreeYap1fCommand(
+        mode=GreeAcMode.COOL,
+        temperature=24,
+        swing_h=False,
+        swing_h_position=position,
+    )
+    decoded = GreeYap1fCommand.from_raw_timings(command.get_raw_timings())
+    assert decoded is not None
+    assert decoded.swing_h is False
+    assert decoded.swing_h_position is position
+
+
+def test_yap1f_decode_rebuild_and_power_off_retains_state() -> None:
+    """Decoding and rebuilding via public constructor reproduces timings and flags."""
+    command = GreeYap1fCommand(
+        power=False,
+        mode=GreeAcMode.HEAT,
+        temperature=72,
+        is_fahrenheit=True,
+        fan=GreeAcFanSpeed.MEDIUM,
+        swing_v=False,
+        swing_v_position=GreeYap1fVerticalSwing.POSITION_3,
+        swing_h=False,
+        swing_h_position=GreeYap1fHorizontalSwing.POSITION_12,
+        turbo=True,
+        display=False,
+        blow=True,
+        sleep=True,
+        anion=True,
+        fresh_air=GreeAcFreshAir.LEVEL_2,
+    )
+    decoded = GreeYap1fCommand.from_raw_timings(command.get_raw_timings())
+    assert decoded is not None
+    rebuilt = GreeYap1fCommand(
+        power=decoded.power,
+        mode=decoded.mode,
+        temperature=decoded.temperature,
+        is_fahrenheit=decoded.is_fahrenheit,
+        fan=decoded.fan,
+        swing_v=decoded.swing_v,
+        swing_v_position=decoded.swing_v_position,
+        swing_h=decoded.swing_h,
+        swing_h_position=decoded.swing_h_position,
+        turbo=decoded.turbo,
+        display=decoded.display,
+        blow=decoded.blow,
+        sleep=decoded.sleep,
+        anion=decoded.anion,
+        fresh_air=decoded.fresh_air,
+    )
+    assert rebuilt.get_raw_timings() == command.get_raw_timings()
+    assert rebuilt.power is False
+    assert rebuilt.mode is GreeAcMode.HEAT
+    assert rebuilt.is_fahrenheit is True
+    assert rebuilt.temperature == 72
+    assert rebuilt.fresh_air is GreeAcFreshAir.LEVEL_2
 
 
 def test_yap1f_swing_axes_behave_symmetrically() -> None:

@@ -38,7 +38,7 @@ Block A (35 bits):
   bit 7:      sleep
   bits 8-11:  temperature (temp_c - 16)
   bits 12-19: timer (half hour at 12, hour tens at 13-14, enabled at 15,
-              hour units at 16-19; the hour is split into decimal digits)
+              hour units at 16-19; generic YB1F2 only, must be zero on YAP1F)
   bit 20:     turbo
   bit 21:     display light
   bit 22:     anion
@@ -46,7 +46,7 @@ Block A (35 bits):
   bits 24-25: fresh-air intake (the fourth value is undefined)
   bit 26:     YAP1F Fahrenheit half-step offset (extra °F bit)
   bit 27:     YAP1F Fahrenheit display-unit flag
-  bits 28,30,33: fixed trailer
+  bits 28-34: fixed trailer (0x5 nibble at 28-31 + 0,1,0 divider at 32-34)
 
 Block B (32 bits):
   bit 0:      vertical swing (generic YB1F2)
@@ -620,6 +620,10 @@ class GreeYap1fCommand(_GreeAcCommandBase):
     ``temperature`` is in whole degrees Celsius (16 to 30), or Fahrenheit (60 to
     86) when ``is_fahrenheit`` is true.
 
+    ``swing_v`` and ``swing_h`` default to ``False``; ``swing_v_position`` and
+    ``swing_h_position`` accept ``GreeYap1fVerticalSwing`` and
+    ``GreeYap1fHorizontalSwing`` wire values.
+
     Decoding requires all four bursts in one sequence. Configure the receiver idle
     timeout above 40 ms, or pass the consecutive bursts from one press to
     ``from_raw_captures()``.
@@ -782,8 +786,10 @@ class GreeYap1fCommand(_GreeAcCommandBase):
         if (fixed_a, fixed_b) != (_YAP1F_FIXED_A, _YAP1F_FIXED_B):
             return None
 
-        if any(state_a[index] != 1 for index in _A_TRAILER) or _get_field(
-            state_a, 12, 8
+        if (
+            _get_field(state_a, 28, 4) != 0x5
+            or tuple(state_a[32:35]) != DIVIDER_BITS
+            or _get_field(state_a, 12, 8) != 0
         ):
             return None
         if (
