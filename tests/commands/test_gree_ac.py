@@ -764,6 +764,25 @@ def _bytes_of(bits: str) -> list[int]:
     return [sum(values[i + j] << j for j in range(8)) for i in range(0, 32, 8)]
 
 
+def _yap1f_base_frames() -> tuple[list[int], list[int]]:
+    """Return baseline COOL 16 °C (frame_a, frame_b) bit lists for YAP1F tests."""
+    frame_a = [0] * _FRAME_A_BITS
+    frame_a[0] = 1  # COOL
+    frame_a[3] = 1  # power
+    for idx in (28, 30, 33):
+        frame_a[idx] = 1
+    frame_b = [0] * _FRAME_B_BITS
+    for idx, bit in enumerate((0, 1, 0, 0, 0, 0, 1, 1)):  # 0xC2
+        frame_b[8 + idx] = bit
+    return frame_a, frame_b
+
+
+def _set_bits_lsb(bits: list[int], start: int, width: int, value: int) -> None:
+    """Write an integer into a bit list LSB-first."""
+    for offset in range(width):
+        bits[start + offset] = (value >> offset) & 1
+
+
 def _yap1f_timings_from_bits(frame_a: list[int], frame_b: list[int]) -> list[int]:
     """Build raw 4-burst YAP1F timings from bit lists with a valid checksum."""
     total = _CHECKSUM_BASE
@@ -1253,19 +1272,10 @@ def test_yap1f_rejects_unproducible_temperature_encodings(
     temp_nibble: int, extra_f: int, use_fahrenheit: int
 ) -> None:
     """Checksum-valid temperature encodings the encoder cannot produce return None."""
-    frame_a = [0] * _FRAME_A_BITS
-    frame_a[0] = 1  # COOL
-    frame_a[3] = 1  # power
-    for i in range(4):
-        frame_a[8 + i] = (temp_nibble >> i) & 1
+    frame_a, frame_b = _yap1f_base_frames()
+    _set_bits_lsb(frame_a, 8, 4, temp_nibble)
     frame_a[26] = extra_f
     frame_a[27] = use_fahrenheit
-    for idx in (28, 30, 33):
-        frame_a[idx] = 1
-
-    frame_b = [0] * _FRAME_B_BITS
-    for i, b in enumerate([0, 1, 0, 0, 0, 0, 1, 1]):  # 0xC2
-        frame_b[8 + i] = b
     assert (
         GreeYap1fCommand.from_raw_timings(_yap1f_timings_from_bits(frame_a, frame_b))
         is None
@@ -1368,15 +1378,7 @@ def test_yap1f_rejects_unscoped_or_invalid_fixed_bits(
     frame_index: int, bit: int
 ) -> None:
     """Checksum-valid frames with timer, trailer, or unscoped bits return None."""
-    frame_a = [0] * _FRAME_A_BITS
-    frame_a[0] = 1
-    frame_a[3] = 1
-    for idx in (28, 30, 33):
-        frame_a[idx] = 1
-
-    frame_b = [0] * _FRAME_B_BITS
-    for i, b in enumerate([0, 1, 0, 0, 0, 0, 1, 1]):  # 0xC2
-        frame_b[8 + i] = b
+    frame_a, frame_b = _yap1f_base_frames()
     (frame_a, frame_b)[frame_index][bit] ^= 1
 
     assert (
@@ -1637,19 +1639,10 @@ def test_yap1f_rejects_unsupported_swing_h_nibble_without_raising(
     swing_h_position: int,
 ) -> None:
     """Checksum-valid YAP1F frames with unsupported horizontal nibbles return None."""
-    frame_a = [0] * _FRAME_A_BITS
-    frame_a[0] = 1
-    frame_a[3] = 1
+    frame_a, frame_b = _yap1f_base_frames()
     frame_a[6] = 1
-    for idx in (28, 30, 33):
-        frame_a[idx] = 1
-
-    frame_b = [0] * _FRAME_B_BITS
     frame_b[0] = 1  # vertical position 1
-    for i in range(4):
-        frame_b[4 + i] = (swing_h_position >> i) & 1
-    for i, b in enumerate([0, 1, 0, 0, 0, 0, 1, 1]):  # 0xC2
-        frame_b[8 + i] = b
+    _set_bits_lsb(frame_b, 4, 4, swing_h_position)
     assert (
         GreeYap1fCommand.from_raw_timings(_yap1f_timings_from_bits(frame_a, frame_b))
         is None
@@ -1661,17 +1654,8 @@ def test_yap1f_rejects_unsupported_swing_v_nibble_without_raising(
     swing_v_position: int,
 ) -> None:
     """Checksum-valid YAP1F frames with unsupported vertical nibbles return None."""
-    frame_a = [0] * _FRAME_A_BITS
-    frame_a[0] = 1
-    frame_a[3] = 1
-    for idx in (28, 30, 33):
-        frame_a[idx] = 1
-
-    frame_b = [0] * _FRAME_B_BITS
-    for i in range(4):
-        frame_b[i] = (swing_v_position >> i) & 1
-    for i, b in enumerate([0, 1, 0, 0, 0, 0, 1, 1]):  # 0xC2
-        frame_b[8 + i] = b
+    frame_a, frame_b = _yap1f_base_frames()
+    _set_bits_lsb(frame_b, 0, 4, swing_v_position)
     assert (
         GreeYap1fCommand.from_raw_timings(_yap1f_timings_from_bits(frame_a, frame_b))
         is None
@@ -1680,19 +1664,134 @@ def test_yap1f_rejects_unsupported_swing_v_nibble_without_raising(
 
 def test_yap1f_rejects_swing_bit_without_active_axis() -> None:
     """Block A swing bit set with inactive vane positions cannot decode."""
-    frame_a = [0] * _FRAME_A_BITS
-    frame_a[0] = 1
-    frame_a[3] = 1
+    frame_a, frame_b = _yap1f_base_frames()
     frame_a[6] = 1
-    for idx in (28, 30, 33):
-        frame_a[idx] = 1
-    frame_b = [0] * _FRAME_B_BITS
-    for i, b in enumerate([0, 1, 0, 0, 0, 0, 1, 1]):  # 0xC2
-        frame_b[8 + i] = b
     assert (
         GreeYap1fCommand.from_raw_timings(_yap1f_timings_from_bits(frame_a, frame_b))
         is None
     )
+
+
+def test_yap1f_modulation() -> None:
+    """YAP1F commands default to 38000 Hz modulation and preserve custom overrides."""
+    default = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24)
+    assert default.modulation == 38000
+    decoded = GreeYap1fCommand.from_raw_timings(default.get_raw_timings())
+    assert decoded is not None
+    assert decoded.modulation == 38000
+    custom = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24, modulation=36000)
+    assert custom.modulation == 36000
+
+
+@pytest.mark.parametrize(
+    ("index", "replacement"),
+    [
+        pytest.param(131, -_BIT_ZERO_SPACE, id="state-checksum"),
+        pytest.param(215, -_BIT_ONE_SPACE, id="fixed-block-b"),
+        pytest.param(3, _BIT_ONE_SPACE, id="data-space-polarity"),
+        pytest.param(1, _LEADER_SPACE, id="leader-space-polarity"),
+        pytest.param(139, _YAP1F_PAIR_GAP, id="gap-polarity"),
+        pytest.param(278, 3000, id="terminating-mark"),
+    ],
+)
+def test_yap1f_rejects_corrupted_wire_signals(index: int, replacement: int) -> None:
+    """Both from_raw_timings and from_raw_captures reject corrupted wire fields."""
+    raw = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24).get_raw_timings()
+    raw[index] = replacement
+    assert GreeYap1fCommand.from_raw_timings(raw) is None
+    assert (
+        GreeYap1fCommand.from_raw_captures(_split_captures(raw, idle=10000), idle=10000)
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("index", "delta"),
+    [
+        pytest.param(2, -350, id="bit-mark-minus-350"),
+        pytest.param(2, 350, id="bit-mark-plus-350"),
+        pytest.param(5, -350, id="zero-space-minus-350"),
+        pytest.param(5, 350, id="zero-space-plus-350"),
+        pytest.param(3, -350, id="one-space-minus-350"),
+        pytest.param(3, 350, id="one-space-plus-350"),
+    ],
+)
+def test_yap1f_accepts_bit_timing_at_350us_boundary(index: int, delta: int) -> None:
+    """Bit marks and spaces within the +-350 us tolerance window decode."""
+    raw = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24).get_raw_timings()
+    raw[index] += delta
+    decoded = GreeYap1fCommand.from_raw_timings(raw)
+    assert decoded is not None
+    assert (decoded.mode, decoded.temperature) == (GreeAcMode.COOL, 24)
+
+
+@pytest.mark.parametrize(
+    ("index", "delta"),
+    [
+        pytest.param(2, -351, id="bit-mark-minus-351"),
+        pytest.param(2, 351, id="bit-mark-plus-351"),
+        pytest.param(5, 351, id="zero-space-wider-351"),
+        pytest.param(5, -351, id="zero-space-narrower-351"),
+        pytest.param(3, 351, id="one-space-narrower-351"),
+        pytest.param(3, -351, id="one-space-wider-351"),
+    ],
+)
+def test_yap1f_rejects_bit_timing_at_351us_boundary(index: int, delta: int) -> None:
+    """Bit marks and spaces outside the +-350 us tolerance window are rejected."""
+    raw = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24).get_raw_timings()
+    raw[index] += delta
+    assert GreeYap1fCommand.from_raw_timings(raw) is None
+
+
+def test_yap1f_from_raw_captures_accepts_25_to_35_percent_stretched_gaps() -> None:
+    """Split captures stretched 25..35% still match from_raw_timings tolerance."""
+    raw = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24).get_raw_timings()
+    stretched_pair = list(raw)
+    stretched_pair[139] = -52000
+    captures_pair = [stretched_pair[:139] + [-51000], stretched_pair[140:] + [-51000]]
+    decoded_pair = GreeYap1fCommand.from_raw_captures(captures_pair, idle=51000)
+    assert decoded_pair is not None
+    assert (decoded_pair.mode, decoded_pair.temperature) == (GreeAcMode.COOL, 24)
+
+    stretched_intra = list(raw)
+    stretched_intra[73] = -26000
+    stretched_intra[213] = -26000
+    decoded_intra = GreeYap1fCommand.from_raw_captures(
+        _split_captures(stretched_intra, idle=25500), idle=25500
+    )
+    assert decoded_intra is not None
+    assert (decoded_intra.mode, decoded_intra.temperature) == (GreeAcMode.COOL, 24)
+
+
+def test_yap1f_from_raw_captures_checks_intermediate_idle_bounds() -> None:
+    """Reported intermediate gaps above +35% are rejected; final idle is preserved."""
+    raw = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=24).get_raw_timings()
+    captures = _split_captures(raw, idle=10000)
+    too_long_first = [captures[0][:-1] + [-27000], *captures[1:]]
+    assert GreeYap1fCommand.from_raw_captures(too_long_first, idle=10000) is None
+
+    long_final = [*captures[:-1], captures[-1][:-1] + [-90000]]
+    decoded = GreeYap1fCommand.from_raw_captures(long_final, idle=10000)
+    assert decoded is not None
+    assert (decoded.mode, decoded.temperature) == (GreeAcMode.COOL, 24)
+
+
+def test_yap1f_mutation_rejected_on_encode() -> None:
+    """Mutating coupled swing or unit fields is caught before encoding."""
+    swing_cmd = GreeYap1fCommand(
+        mode=GreeAcMode.COOL,
+        temperature=24,
+        swing_v_position=GreeYap1fVerticalSwing.FULL_SWING,
+        swing_h_position=GreeYap1fHorizontalSwing.FULL_SWING,
+    )
+    swing_cmd.swing_h = True
+    with pytest.raises(ValueError, match="conflicts"):
+        swing_cmd.get_raw_timings()
+
+    f_cmd = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=75, is_fahrenheit=True)
+    f_cmd.is_fahrenheit = False
+    with pytest.raises(ValueError, match="out of range"):
+        f_cmd.get_raw_timings()
 
 
 def test_yap1f_rejects_generic_timings() -> None:

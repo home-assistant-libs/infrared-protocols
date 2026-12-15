@@ -75,7 +75,7 @@ def _split_bursts(timings: list[int]) -> list[list[int]]:
 def _split_receiver_captures(
     timings: list[int], *, idle: int = 10000
 ) -> list[list[int]]:
-    """Model ESPHome receiver captures terminated by the configured idle space."""
+    """Synthetically split a recorded complete press at a receiver idle timeout."""
     captures: list[list[int]] = []
     start = 0
     for index, duration in enumerate(timings):
@@ -443,7 +443,7 @@ def test_captured_mixed_axis_and_latched_swing_states(
 
 
 def test_negative_control_changes_encoded_bytes() -> None:
-    """Changing a captured state changes its encoded primary-pair bytes."""
+    """Changing a single captured field changes only the expected bytes."""
     timings = _timings_for("capture_051")
     command = GreeYap1fCommand.from_raw_timings(timings)
     assert command is not None
@@ -452,11 +452,17 @@ def test_negative_control_changes_encoded_bytes() -> None:
         power=command.power,
         mode=command.mode,
         temperature=command.temperature,
+        is_fahrenheit=command.is_fahrenheit,
         fan=command.fan,
-        turbo=False,
         swing_v=command.swing_v,
         swing_v_position=command.swing_v_position,
         swing_h=command.swing_h,
         swing_h_position=command.swing_h_position,
+        turbo=False,
+        display=command.display,
+        blow=command.blow,
+        sleep=command.sleep,
+        anion=command.anion,
+        fresh_air=command.fresh_air,
     )
-    assert _encoder_pair(changed) != bytes.fromhex("4908f05010c20080")
+    assert _encoder_pair(changed) == bytes.fromhex("4908e05010c20080")

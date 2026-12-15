@@ -1,12 +1,17 @@
 """Gree air-conditioner IR protocol for the captured YB1F2 and YAP1F layouts.
 
-``GreeAcCommand`` covers the captured YB1F2 layout, preserving the remote's latched
-swing axes and mode on power-off. ``GreeYap1fCommand`` covers the captured YAP1F /
-YAP1FB remote layout. Both sit alongside ``GreeModelCommand`` (in ``gree_models``):
-unlike the simplified ``GreeModel`` layouts that clear mode on power-off and expose
-only boolean swing flags and ``GreeFeature`` bitmasks, YB1F2 and YAP1F retain mode on
-power-off, carry ``fresh_air``, and preserve latched vane state. Similar framing does
-not imply identical field semantics.
+``GreeAcCommand`` covers the captured YB1F2 layout, retaining mode on power-off
+and decoding effective swing booleans (discarding latched axis bits once swing is
+disabled). ``GreeYap1fCommand`` covers the captured YAP1F / YAP1FB remote layout,
+retaining mode on power-off and preserving latched 4-bit vane positions
+independently alongside ``swing_v`` / ``swing_h``. Both sit alongside
+``GreeModelCommand`` (in ``gree_models``): unlike the simplified ``GreeModel``
+layouts that clear mode on power-off and expose only boolean swing flags and
+``GreeFeature`` bitmasks, YB1F2 and YAP1F retain power-off mode and carry
+``fresh_air``. Note that ``GreeAcCommand.from_raw_timings`` and
+``GreeModelCommand(..., model=GreeModel.YAW1F)`` share framing with YAP1F and do
+not identify the remote model; callers must select ``GreeYap1fCommand`` explicitly
+for YAP1F remotes. Similar framing does not imply identical field semantics.
 
 Generic (YB1F2) framing:
 A 9000/4500 leader, 620 marks, and 540 and 1600 spaces. Remotes vary around these
@@ -61,7 +66,8 @@ Block A's bit 6 records whether anything is swinging; block B says which axis (o
 vane selection on YAP1F). Block B's fields latch: they keep the last selected axis
 after swing is switched off, so they only describe live movement while block A's
 bit 6 is set. The checksum is computed over block B's latched nibbles rather than
-the effective state.
+the effective state (including block B's horizontal vane nibble, while excluding the
+vertical vane nibble and block A's bit 6).
 
 Only part of the state enters the checksum, so many fields do not affect it; see
 ``_checksum``.
@@ -180,7 +186,11 @@ class GreeAcFreshAir(IntEnum):
 
 
 class GreeYap1fVerticalSwing(IntEnum):
-    """YAP1F vertical vane position; value is the nibble at block B bits 0-3."""
+    """YAP1F vertical vane position; value is the nibble at block B bits 0-3.
+
+    Fixed positions ``POSITION_1`` (2) through ``POSITION_5`` (6) carry their
+    remote wire values.
+    """
 
     STOP = 0
     FULL_SWING = 1
@@ -198,8 +208,9 @@ class GreeYap1fHorizontalSwing(IntEnum):
     """YAP1F horizontal vane position; value is the nibble at block B bits 4-7.
 
     Values 0-6 are the standard Gree horizontal positions (off, full sweep, and
-    five fixed angles); 12 (stopped) and 13 (active sweep) are additional YAP1F
-    4-bit codes observed in remote captures.
+    five fixed angles); ``POSITION_12`` (stopped) and ``SWING_13`` (active sweep)
+    are named from their captured 4-bit wire values because no native manual names
+    are established.
     """
 
     STOP = 0
@@ -333,21 +344,17 @@ def _resolve_yap1f_axis[SwingT: (GreeYap1fVerticalSwing, GreeYap1fHorizontalSwin
     swing: bool,
     position: SwingT | None,
     enum_cls: type[SwingT],
-    stop_value: SwingT,
-    full_swing_value: SwingT,
     active_values: tuple[SwingT, ...],
 ) -> SwingT:
     """Validate and resolve one YAP1F swing flag and vane position."""
-    resolved = (
-        (full_swing_value if swing else stop_value)
-        if position is None
-        else enum_cls(position)
-    )
-    if swing and resolved not in active_values:
-        raise ValueError(
-            f"{axis_name}=True conflicts with fixed {axis_name}_position {resolved}"
+    if position is None:
+        return active_values[0] if swing else enum_cls(0)
+    if not isinstance(position, enum_cls):
+        raise TypeError(
+            f"{axis_name}_position must be {enum_cls.__name__}, "
+            f"got {type(position).__name__}"
         )
-    return resolved
+    return position
 
 
 class _GreeAcCommandBase(Command):
@@ -385,9 +392,9 @@ class _GreeAcCommandBase(Command):
     ) -> None:
         super().__init__(modulation=modulation)
         self.power = power
-        self.mode = GreeAcMode(mode)
+        self.mode = mode
         self.temperature = temperature
-        self.fan = GreeAcFanSpeed(fan)
+        self.fan = fan
         self.swing_v = swing_v
         self.swing_h = swing_h
         self.turbo = turbo
@@ -395,7 +402,7 @@ class _GreeAcCommandBase(Command):
         self.blow = blow
         self.sleep = sleep
         self.anion = anion
-        self.fresh_air = GreeAcFreshAir(fresh_air)
+        self.fresh_air = fresh_air
 
     def _build_common_frame_a(self) -> list[int]:
         """Build block A with the fields shared across Gree AC layouts."""
@@ -622,11 +629,18 @@ class GreeYap1fCommand(_GreeAcCommandBase):
 
     ``swing_v`` and ``swing_h`` default to ``False``; ``swing_v_position`` and
     ``swing_h_position`` accept ``GreeYap1fVerticalSwing`` and
-    ``GreeYap1fHorizontalSwing`` wire values.
+    ``GreeYap1fHorizontalSwing`` wire values. Passing an active sweep position
+    with its axis boolean ``False`` latches that position stopped, unless the
+    other axis is actively swinging (which sets block A bit 6 and conflicts).
+
+    Captured variant ``000800a0/00000020`` (``capture_039``) is intentionally
+    rejected because its continuation semantics are unconfirmed.
 
     Decoding requires all four bursts in one sequence. Configure the receiver idle
-    timeout above 40 ms, or pass the consecutive bursts from one press to
-    ``from_raw_captures()``.
+    timeout above 40 ms (nominal; accepted up to 54 ms within ±35% tolerance), or
+    pass the consecutive bursts from one press to ``from_raw_captures()``. Callers
+    must establish press boundaries independently because bursts from adjacent
+    presses can still pass checksum validation.
     """
 
     is_fahrenheit: bool
@@ -654,21 +668,11 @@ class GreeYap1fCommand(_GreeAcCommandBase):
         modulation: int = 38000,
     ) -> None:
         """Initialize the Gree YAP1F IR command."""
-        min_temp, max_temp = (
-            (MIN_TEMP_F, MAX_TEMP_F) if is_fahrenheit else (MIN_TEMP, MAX_TEMP)
-        )
-        if not min_temp <= temperature <= max_temp:
-            raise ValueError(
-                f"temperature {temperature} out of range {min_temp}..{max_temp}"
-            )
-
         resolved_v_pos = _resolve_yap1f_axis(
             "swing_v",
             swing_v,
             swing_v_position,
             GreeYap1fVerticalSwing,
-            GreeYap1fVerticalSwing.STOP,
-            GreeYap1fVerticalSwing.FULL_SWING,
             _YAP1F_ACTIVE_SWING_V_POSITIONS,
         )
         resolved_h_pos = _resolve_yap1f_axis(
@@ -676,29 +680,8 @@ class GreeYap1fCommand(_GreeAcCommandBase):
             swing_h,
             swing_h_position,
             GreeYap1fHorizontalSwing,
-            GreeYap1fHorizontalSwing.STOP,
-            GreeYap1fHorizontalSwing.FULL_SWING,
             _YAP1F_ACTIVE_SWING_H_POSITIONS,
         )
-
-        if (
-            swing_h
-            and not swing_v
-            and resolved_v_pos in _YAP1F_ACTIVE_SWING_V_POSITIONS
-        ):
-            raise ValueError(
-                "swing_v=False conflicts with active swing_v_position "
-                f"{resolved_v_pos} while swing_h=True"
-            )
-        if (
-            swing_v
-            and not swing_h
-            and resolved_h_pos in _YAP1F_ACTIVE_SWING_H_POSITIONS
-        ):
-            raise ValueError(
-                "swing_h=False conflicts with active swing_h_position "
-                f"{resolved_h_pos} while swing_v=True"
-            )
 
         super().__init__(
             power=power,
@@ -718,10 +701,68 @@ class GreeYap1fCommand(_GreeAcCommandBase):
         self.is_fahrenheit = is_fahrenheit
         self.swing_v_position = resolved_v_pos
         self.swing_h_position = resolved_h_pos
+        self._validate_state()
+
+    def _validate_state(self) -> None:
+        """Validate temperature and coupled swing invariants."""
+        if isinstance(self.temperature, bool) or not isinstance(self.temperature, int):
+            raise TypeError("temperature must be an integer")
+        min_temp, max_temp = (
+            (MIN_TEMP_F, MAX_TEMP_F) if self.is_fahrenheit else (MIN_TEMP, MAX_TEMP)
+        )
+        if not min_temp <= self.temperature <= max_temp:
+            raise ValueError(
+                f"temperature {self.temperature} out of range {min_temp}..{max_temp}"
+            )
+        if not isinstance(self.swing_v_position, GreeYap1fVerticalSwing):
+            raise TypeError(
+                "swing_v_position must be GreeYap1fVerticalSwing, "
+                f"got {type(self.swing_v_position).__name__}"
+            )
+        if not isinstance(self.swing_h_position, GreeYap1fHorizontalSwing):
+            raise TypeError(
+                "swing_h_position must be GreeYap1fHorizontalSwing, "
+                f"got {type(self.swing_h_position).__name__}"
+            )
+        if (
+            self.swing_v
+            and self.swing_v_position not in _YAP1F_ACTIVE_SWING_V_POSITIONS
+        ):
+            raise ValueError(
+                "swing_v=True conflicts with fixed "
+                f"swing_v_position {self.swing_v_position}"
+            )
+        if (
+            self.swing_h
+            and self.swing_h_position not in _YAP1F_ACTIVE_SWING_H_POSITIONS
+        ):
+            raise ValueError(
+                "swing_h=True conflicts with fixed "
+                f"swing_h_position {self.swing_h_position}"
+            )
+        if (
+            self.swing_h
+            and not self.swing_v
+            and self.swing_v_position in _YAP1F_ACTIVE_SWING_V_POSITIONS
+        ):
+            raise ValueError(
+                "swing_v=False conflicts with active swing_v_position "
+                f"{self.swing_v_position} while swing_h=True"
+            )
+        if (
+            self.swing_v
+            and not self.swing_h
+            and self.swing_h_position in _YAP1F_ACTIVE_SWING_H_POSITIONS
+        ):
+            raise ValueError(
+                "swing_h=False conflicts with active swing_h_position "
+                f"{self.swing_h_position} while swing_v=True"
+            )
 
     @override
     def get_raw_timings(self) -> list[int]:
         """Get raw timings for the 4-burst YAP1F command."""
+        self._validate_state()
         frame_a = self._build_common_frame_a()
         if self.is_fahrenheit:
             half_steps = fahrenheit_to_half_steps(self.temperature)
@@ -885,7 +926,16 @@ class GreeYap1fCommand(_GreeAcCommandBase):
             _LEADER_SPACE,
             _FRAME_GAP,
         )
-        for gaps in capture_gap_options(boundaries, idle=idle, count=len(captures) - 1):
+        for gaps in capture_gap_options(
+            boundaries, idle=idle, count=len(captures) - 1, tolerance=_TOLERANCE
+        ):
+            if any(
+                capture
+                and capture[-1] <= -3000
+                and -capture[-1] > gap * (1 + _TOLERANCE)
+                for capture, gap in zip(captures[:-1], gaps, strict=True)
+            ):
+                continue
             try:
                 result = cls.from_raw_timings(join_captures(captures, gaps))
             except ValueError:

@@ -102,11 +102,15 @@ def _checksum(data: bytes | bytearray) -> int:
 class GreeModelCommand(Command):
     """Named remote variants, separate from captured GreeAcCommand and GreeYap1fCommand.
 
-    Use GreeAcCommand for the captured YB1F2 layout and GreeYap1fCommand for the
-    captured YAP1F / YAP1FB layout, both of which preserve latched swing axes,
-    retained power-off mode, and fresh-air intake. This class covers the named
-    GreeModel layouts and clears mode bits on power-off. GENERIC is the legacy
-    basic layout, not automatic model detection or a fallback for every Gree remote.
+    Use GreeAcCommand for the captured YB1F2 layout (which retains mode on
+    power-off and decodes effective swing booleans) and GreeYap1fCommand for the
+    captured YAP1F / YAP1FB layout (which retains mode on power-off, preserves
+    latched 4-bit vane positions independently, and carries fresh-air intake).
+    Note that YAW1F shares framing and ``FOLLOWUP`` with YAP1F, so callers must
+    select ``GreeYap1fCommand`` explicitly for YAP1F remotes. This class covers
+    the named GreeModel layouts and clears mode bits on power-off. GENERIC is the
+    legacy basic layout, not automatic model detection or a fallback for every
+    Gree remote.
 
     YAC/YAG/YAW1F use absolute vane fields, YB1FA/YX1FF gate them with the
     swing-enable bit, and GENERIC/YAN/YAA/YAC1FB9 accept either representation.
