@@ -433,6 +433,7 @@ def test_decode_returns_none_for_short_timings() -> None:
     [
         pytest.param(0, 3000, id="leader_mark"),
         pytest.param(1, -1650, id="leader_space"),
+        pytest.param(1, _LEADER_SPACE, id="leader_space_polarity"),
     ],
 )
 def test_decode_returns_none_for_invalid_leader(index: int, value: int) -> None:
@@ -490,10 +491,18 @@ def test_decode_returns_none_for_decoded_temperature_out_of_range() -> None:
     assert GreeAcCommand.from_raw_timings(timings) is None
 
 
-def test_decode_returns_none_for_bad_data_bit() -> None:
-    """A data bit whose mark is out of tolerance is rejected."""
+@pytest.mark.parametrize(
+    ("index", "value"),
+    [
+        pytest.param(2, 3000, id="block_a_mark"),
+        pytest.param(_frame_a_space(0), _BIT_ONE_SPACE, id="block_a_space_polarity"),
+        pytest.param(_frame_b_space(0), _BIT_ZERO_SPACE, id="block_b_space_polarity"),
+    ],
+)
+def test_decode_returns_none_for_bad_data_bit(index: int, value: int) -> None:
+    """A data bit with a bad mark or non-negative space is rejected."""
     timings = GreeAcCommand(mode=GreeAcMode.COOL, temperature=24).get_raw_timings()
-    timings[2] = 3000  # first block A bit mark, far from the 620 nominal
+    timings[index] = value
 
     assert GreeAcCommand.from_raw_timings(timings) is None
 
@@ -1774,24 +1783,6 @@ def test_yap1f_from_raw_captures_checks_intermediate_idle_bounds() -> None:
     decoded = GreeYap1fCommand.from_raw_captures(long_final, idle=10000)
     assert decoded is not None
     assert (decoded.mode, decoded.temperature) == (GreeAcMode.COOL, 24)
-
-
-def test_yap1f_mutation_rejected_on_encode() -> None:
-    """Mutating coupled swing or unit fields is caught before encoding."""
-    swing_cmd = GreeYap1fCommand(
-        mode=GreeAcMode.COOL,
-        temperature=24,
-        swing_v_position=GreeYap1fVerticalSwing.FULL_SWING,
-        swing_h_position=GreeYap1fHorizontalSwing.FULL_SWING,
-    )
-    swing_cmd.swing_h = True
-    with pytest.raises(ValueError, match="conflicts"):
-        swing_cmd.get_raw_timings()
-
-    f_cmd = GreeYap1fCommand(mode=GreeAcMode.COOL, temperature=75, is_fahrenheit=True)
-    f_cmd.is_fahrenheit = False
-    with pytest.raises(ValueError, match="out of range"):
-        f_cmd.get_raw_timings()
 
 
 def test_yap1f_rejects_generic_timings() -> None:

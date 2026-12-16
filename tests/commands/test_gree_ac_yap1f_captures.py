@@ -249,21 +249,21 @@ _MAPPED_FOUR_BURST = [
         id="power_off_turbo_22",
     ),
     pytest.param(
-        "capture_143",
-        "1906f05004c20050",
+        "capture_139",
+        "1906f05006c20050",
         GreeYap1fCommand(
             power=True,
             mode=GreeAcMode.COOL,
             temperature=22,
             fan=GreeAcFanSpeed.LOW,
             swing_v=False,
-            swing_v_position=GreeYap1fVerticalSwing.POSITION_3,
+            swing_v_position=GreeYap1fVerticalSwing.POSITION_5,
             turbo=True,
             display=True,
             blow=True,
             anion=True,
         ),
-        id="fixed_vertical_position_3",
+        id="fixed_vertical_position_5",
     ),
 ]
 

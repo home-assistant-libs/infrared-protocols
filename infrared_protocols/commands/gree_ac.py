@@ -73,6 +73,7 @@ Only part of the state enters the checksum, so many fields do not affect it; see
 ``_checksum``.
 """
 
+from dataclasses import dataclass
 from enum import IntEnum
 from typing import Self, override
 
@@ -339,22 +340,19 @@ def _decode_bits(timings: list[int], offset: int, count: int) -> list[int] | Non
     return bits
 
 
-def _resolve_yap1f_axis[SwingT: (GreeYap1fVerticalSwing, GreeYap1fHorizontalSwing)](
-    axis_name: str,
-    swing: bool,
-    position: SwingT | None,
-    enum_cls: type[SwingT],
-    active_values: tuple[SwingT, ...],
-) -> SwingT:
-    """Validate and resolve one YAP1F swing flag and vane position."""
-    if position is None:
-        return active_values[0] if swing else enum_cls(0)
-    if not isinstance(position, enum_cls):
-        raise TypeError(
-            f"{axis_name}_position must be {enum_cls.__name__}, "
-            f"got {type(position).__name__}"
-        )
-    return position
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _CommonFrameAFields:
+    """Shared fields decoded from Gree block A."""
+
+    power: bool
+    mode: GreeAcMode
+    fan: GreeAcFanSpeed
+    fresh_air: GreeAcFreshAir
+    turbo: bool
+    display: bool
+    blow: bool
+    sleep: bool
+    anion: bool
 
 
 class _GreeAcCommandBase(Command):
@@ -422,30 +420,18 @@ class _GreeAcCommandBase(Command):
         return frame_a
 
     @staticmethod
-    def _decode_common_fields(
-        frame_a: list[int],
-    ) -> tuple[
-        bool,
-        GreeAcMode,
-        GreeAcFanSpeed,
-        GreeAcFreshAir,
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-    ]:
+    def _decode_common_fields(frame_a: list[int]) -> _CommonFrameAFields:
         """Decode shared block A fields, raising ValueError on undefined values."""
-        return (
-            bool(frame_a[_A_POWER]),
-            GreeAcMode(_get_field(frame_a, *_A_MODE)),
-            GreeAcFanSpeed(_get_field(frame_a, *_A_FAN)),
-            GreeAcFreshAir(_get_field(frame_a, *_A_FRESH_AIR)),
-            bool(frame_a[_A_TURBO]),
-            bool(frame_a[_A_DISPLAY]),
-            bool(frame_a[_A_BLOW]),
-            bool(frame_a[_A_SLEEP]),
-            bool(frame_a[_A_ANION]),
+        return _CommonFrameAFields(
+            power=bool(frame_a[_A_POWER]),
+            mode=GreeAcMode(_get_field(frame_a, *_A_MODE)),
+            fan=GreeAcFanSpeed(_get_field(frame_a, *_A_FAN)),
+            fresh_air=GreeAcFreshAir(_get_field(frame_a, *_A_FRESH_AIR)),
+            turbo=bool(frame_a[_A_TURBO]),
+            display=bool(frame_a[_A_DISPLAY]),
+            blow=bool(frame_a[_A_BLOW]),
+            sleep=bool(frame_a[_A_SLEEP]),
+            anion=bool(frame_a[_A_ANION]),
         )
 
 
@@ -541,8 +527,10 @@ class GreeAcCommand(_GreeAcCommandBase):
         if len(timings) < frame_a_len + 1 + 2 * _FRAME_B_BITS + 1:
             return None
 
-        if not _is_close(timings[0], _LEADER_MARK, _TOLERANCE) or not _is_close(
-            abs(timings[1]), _LEADER_SPACE, _TOLERANCE
+        if (
+            timings[1] >= 0
+            or not _is_close(timings[0], _LEADER_MARK, _TOLERANCE)
+            or not _is_close(-timings[1], _LEADER_SPACE, _TOLERANCE)
         ):
             return None
 
@@ -554,7 +542,7 @@ class GreeAcCommand(_GreeAcCommandBase):
 
         # The mid-frame gap is a space, so it must be negative as well as long.
         if timings[frame_a_len] >= 0 or not _is_close(
-            abs(timings[frame_a_len]), _FRAME_GAP, _TOLERANCE
+            -timings[frame_a_len], _FRAME_GAP, _TOLERANCE
         ):
             return None
 
@@ -577,17 +565,7 @@ class GreeAcCommand(_GreeAcCommandBase):
         # The mode, fan, fresh-air and timer fields are wider than the values the
         # protocol defines.
         try:
-            (
-                power,
-                mode,
-                fan,
-                fresh_air,
-                turbo,
-                display,
-                blow,
-                sleep,
-                anion,
-            ) = cls._decode_common_fields(frame_a)
+            common = cls._decode_common_fields(frame_a)
             timer_hours = _unpack_timer(frame_a)
         except ValueError:
             return None
@@ -605,19 +583,19 @@ class GreeAcCommand(_GreeAcCommandBase):
         swing_h = swinging and bool(frame_b[_B_SWING_H])
 
         return cls(
-            power=power,
-            mode=mode,
+            power=common.power,
+            mode=common.mode,
             temperature=temperature,
-            fan=fan,
+            fan=common.fan,
             swing_v=swing_v,
             swing_h=swing_h,
-            turbo=turbo,
-            display=display,
-            blow=blow,
-            sleep=sleep,
+            turbo=common.turbo,
+            display=common.display,
+            blow=common.blow,
+            sleep=common.sleep,
             timer_hours=timer_hours,
-            anion=anion,
-            fresh_air=fresh_air,
+            anion=common.anion,
+            fresh_air=common.fresh_air,
         )
 
 
@@ -668,20 +646,58 @@ class GreeYap1fCommand(_GreeAcCommandBase):
         modulation: int = 38000,
     ) -> None:
         """Initialize the Gree YAP1F IR command."""
-        resolved_v_pos = _resolve_yap1f_axis(
-            "swing_v",
-            swing_v,
-            swing_v_position,
-            GreeYap1fVerticalSwing,
-            _YAP1F_ACTIVE_SWING_V_POSITIONS,
+        min_temp, max_temp = (
+            (MIN_TEMP_F, MAX_TEMP_F) if is_fahrenheit else (MIN_TEMP, MAX_TEMP)
         )
-        resolved_h_pos = _resolve_yap1f_axis(
-            "swing_h",
-            swing_h,
-            swing_h_position,
-            GreeYap1fHorizontalSwing,
-            _YAP1F_ACTIVE_SWING_H_POSITIONS,
+        if not min_temp <= temperature <= max_temp:
+            raise ValueError(
+                f"temperature {temperature} out of range {min_temp}..{max_temp}"
+            )
+
+        resolved_v_pos = (
+            (
+                GreeYap1fVerticalSwing.FULL_SWING
+                if swing_v
+                else GreeYap1fVerticalSwing.STOP
+            )
+            if swing_v_position is None
+            else swing_v_position
         )
+        resolved_h_pos = (
+            (
+                GreeYap1fHorizontalSwing.FULL_SWING
+                if swing_h
+                else GreeYap1fHorizontalSwing.STOP
+            )
+            if swing_h_position is None
+            else swing_h_position
+        )
+        if swing_v and resolved_v_pos not in _YAP1F_ACTIVE_SWING_V_POSITIONS:
+            raise ValueError(
+                f"swing_v=True conflicts with fixed swing_v_position {resolved_v_pos}"
+            )
+        if swing_h and resolved_h_pos not in _YAP1F_ACTIVE_SWING_H_POSITIONS:
+            raise ValueError(
+                f"swing_h=True conflicts with fixed swing_h_position {resolved_h_pos}"
+            )
+        if (
+            swing_h
+            and not swing_v
+            and resolved_v_pos in _YAP1F_ACTIVE_SWING_V_POSITIONS
+        ):
+            raise ValueError(
+                "swing_v=False conflicts with active swing_v_position "
+                f"{resolved_v_pos} while swing_h=True"
+            )
+        if (
+            swing_v
+            and not swing_h
+            and resolved_h_pos in _YAP1F_ACTIVE_SWING_H_POSITIONS
+        ):
+            raise ValueError(
+                "swing_h=False conflicts with active swing_h_position "
+                f"{resolved_h_pos} while swing_v=True"
+            )
 
         super().__init__(
             power=power,
@@ -701,68 +717,10 @@ class GreeYap1fCommand(_GreeAcCommandBase):
         self.is_fahrenheit = is_fahrenheit
         self.swing_v_position = resolved_v_pos
         self.swing_h_position = resolved_h_pos
-        self._validate_state()
-
-    def _validate_state(self) -> None:
-        """Validate temperature and coupled swing invariants."""
-        if isinstance(self.temperature, bool) or not isinstance(self.temperature, int):
-            raise TypeError("temperature must be an integer")
-        min_temp, max_temp = (
-            (MIN_TEMP_F, MAX_TEMP_F) if self.is_fahrenheit else (MIN_TEMP, MAX_TEMP)
-        )
-        if not min_temp <= self.temperature <= max_temp:
-            raise ValueError(
-                f"temperature {self.temperature} out of range {min_temp}..{max_temp}"
-            )
-        if not isinstance(self.swing_v_position, GreeYap1fVerticalSwing):
-            raise TypeError(
-                "swing_v_position must be GreeYap1fVerticalSwing, "
-                f"got {type(self.swing_v_position).__name__}"
-            )
-        if not isinstance(self.swing_h_position, GreeYap1fHorizontalSwing):
-            raise TypeError(
-                "swing_h_position must be GreeYap1fHorizontalSwing, "
-                f"got {type(self.swing_h_position).__name__}"
-            )
-        if (
-            self.swing_v
-            and self.swing_v_position not in _YAP1F_ACTIVE_SWING_V_POSITIONS
-        ):
-            raise ValueError(
-                "swing_v=True conflicts with fixed "
-                f"swing_v_position {self.swing_v_position}"
-            )
-        if (
-            self.swing_h
-            and self.swing_h_position not in _YAP1F_ACTIVE_SWING_H_POSITIONS
-        ):
-            raise ValueError(
-                "swing_h=True conflicts with fixed "
-                f"swing_h_position {self.swing_h_position}"
-            )
-        if (
-            self.swing_h
-            and not self.swing_v
-            and self.swing_v_position in _YAP1F_ACTIVE_SWING_V_POSITIONS
-        ):
-            raise ValueError(
-                "swing_v=False conflicts with active swing_v_position "
-                f"{self.swing_v_position} while swing_h=True"
-            )
-        if (
-            self.swing_v
-            and not self.swing_h
-            and self.swing_h_position in _YAP1F_ACTIVE_SWING_H_POSITIONS
-        ):
-            raise ValueError(
-                "swing_h=False conflicts with active swing_h_position "
-                f"{self.swing_h_position} while swing_v=True"
-            )
 
     @override
     def get_raw_timings(self) -> list[int]:
         """Get raw timings for the 4-burst YAP1F command."""
-        self._validate_state()
         frame_a = self._build_common_frame_a()
         if self.is_fahrenheit:
             half_steps = fahrenheit_to_half_steps(self.temperature)
@@ -847,17 +805,7 @@ class GreeYap1fCommand(_GreeAcCommandBase):
             swing_h_position = GreeYap1fHorizontalSwing(
                 _get_field(state_b, *_B_SWING_H_FIELD)
             )
-            (
-                power,
-                mode,
-                fan,
-                fresh_air,
-                turbo,
-                display,
-                blow,
-                sleep,
-                anion,
-            ) = cls._decode_common_fields(state_a)
+            common = cls._decode_common_fields(state_a)
         except ValueError:
             return None
 
@@ -888,21 +836,21 @@ class GreeYap1fCommand(_GreeAcCommandBase):
             return None
 
         return cls(
-            power=power,
-            mode=mode,
+            power=common.power,
+            mode=common.mode,
             temperature=temperature,
             is_fahrenheit=is_fahrenheit,
-            fan=fan,
+            fan=common.fan,
             swing_v=swing_v,
             swing_h=swing_h,
             swing_v_position=swing_v_position,
             swing_h_position=swing_h_position,
-            turbo=turbo,
-            display=display,
-            blow=blow,
-            sleep=sleep,
-            anion=anion,
-            fresh_air=fresh_air,
+            turbo=common.turbo,
+            display=common.display,
+            blow=common.blow,
+            sleep=common.sleep,
+            anion=common.anion,
+            fresh_air=common.fresh_air,
         )
 
     @classmethod
