@@ -6,6 +6,12 @@ from typing import Self, override
 
 from . import Command
 from ._climate_fields import temperature_value
+from ._gree import (
+    DIVIDER_BITS,
+    FOLLOWUP,
+    fahrenheit_to_half_steps,
+    half_steps_to_fahrenheit,
+)
 from ._timing import PulseTiming, Reader, byte_bits, pack_bytes
 from .gree_ac import GreeAcFanSpeed, GreeAcMode
 
@@ -80,7 +86,6 @@ _LAYOUTS = {
     GreeModel.YAW1F: _Layout(0, byte2=0x60, byte5=0x80, header_space=4500, gap=19980),
 }
 _TIMING = PulseTiming(620, 540, 1600)
-_FOLLOWUP = bytes([0, 0, 0, 0xA0, 0, 0, 0, 0xA0])
 
 
 def _checksum(data: bytes | bytearray) -> int:
@@ -95,12 +100,17 @@ def _checksum(data: bytes | bytearray) -> int:
 
 
 class GreeModelCommand(Command):
-    """Named remote variants, separate from GreeAcCommand's captured layout.
+    """Named remote variants, separate from captured GreeAcCommand and GreeYap1fCommand.
 
-    Use GreeAcCommand for the captured YB1F2 layout, including latched swing
-    axes and a retained power-off mode. This class covers the named GreeModel
-    layouts and clears mode bits on power-off. GENERIC is the legacy basic
-    layout, not automatic model detection or a fallback for every Gree remote.
+    Use GreeAcCommand for the captured YB1F2 layout (which retains mode on
+    power-off and decodes effective swing booleans) and GreeYap1fCommand for the
+    captured YAP1F / YAP1FB layout (which retains mode on power-off, preserves
+    latched 4-bit vane positions independently, and carries fresh-air intake).
+    Note that YAW1F shares framing and ``FOLLOWUP`` with YAP1F, so callers must
+    select ``GreeYap1fCommand`` explicitly for YAP1F remotes. This class covers
+    the named GreeModel layouts and clears mode bits on power-off. GENERIC is the
+    legacy basic layout, not automatic model detection or a fallback for every
+    Gree remote.
 
     YAC/YAG/YAW1F use absolute vane fields, YB1FA/YX1FF gate them with the
     swing-enable bit, and GENERIC/YAN/YAA/YAC1FB9 accept either representation.
@@ -131,7 +141,7 @@ class GreeModelCommand(Command):
         layout = _LAYOUTS[model]
         if is_fahrenheit:
             temperature_value(temperature, 60, 86)
-            half_steps = max(0, (10 * int(temperature) - 608 + 8) // 9)
+            half_steps = fahrenheit_to_half_steps(int(temperature))
             temperature = 16 + half_steps / 2
         else:
             temperature_value(temperature, 16, 30)
@@ -209,7 +219,7 @@ class GreeModelCommand(Command):
         """Return the set point in the remote's display units."""
         half_steps = 2 * (self.data[1] & 15) + bool(self.data[3] & 4)
         if self._is_fahrenheit:
-            return (608 + 9 * half_steps) // 10
+            return half_steps_to_fahrenheit(half_steps)
         return 16 + half_steps / 2
 
     @property
@@ -220,7 +230,7 @@ class GreeModelCommand(Command):
             raise ValueError("invalid Gree checksum")
         if model == GreeModel.YAC and data[3] & 0xF0 == 0x70:
             raise ValueError("YAC follow-up carries no climate state")
-        if model == GreeModel.YAW1F and data == _FOLLOWUP:
+        if model == GreeModel.YAW1F and data == FOLLOWUP:
             raise ValueError("YAW1F follow-up carries no climate state")
         temperature_value(
             16 + (data[1] & 15) + (0.5 if data[3] & 4 else 0), 16, 30, 0.5
@@ -280,7 +290,7 @@ class GreeModelCommand(Command):
             9000,
             -layout.header_space,
             *_TIMING.encode(byte_bits(data[:4])),
-            *_TIMING.encode((0, 1, 0)),
+            *_TIMING.encode(DIVIDER_BITS),
             620,
             -layout.gap,
             *_TIMING.encode(byte_bits(data[4:])),
@@ -292,7 +302,7 @@ class GreeModelCommand(Command):
         """Encode the state and the YAW1F mandatory follow-up when applicable."""
         result = self._encode(self.data)
         if self.model == GreeModel.YAW1F:
-            result.extend((-40000, *self._encode(_FOLLOWUP)))
+            result.extend((-40000, *self._encode(FOLLOWUP)))
         return result
 
     @staticmethod
@@ -300,7 +310,7 @@ class GreeModelCommand(Command):
         layout = _LAYOUTS[model]
         reader.expect(9000, -layout.header_space)
         first = reader.read_bits(_TIMING, 32)
-        if reader.read_bits(_TIMING, 3) != [0, 1, 0]:
+        if reader.read_bits(_TIMING, 3) != list(DIVIDER_BITS):
             raise ValueError("invalid Gree divider")
         reader.expect(620, -layout.gap)
         data = pack_bytes(first + reader.read_bits(_TIMING, 32))
@@ -316,7 +326,7 @@ class GreeModelCommand(Command):
             data = cls._read(reader, model)
             if model == GreeModel.YAW1F and len(timings) - reader.pos > 1:
                 reader.expect(-40000)
-                if cls._read(reader, model) != _FOLLOWUP:
+                if cls._read(reader, model) != FOLLOWUP:
                     raise ValueError("invalid YAW1F follow-up")
             reader.end()
             result = cls.__new__(cls)
