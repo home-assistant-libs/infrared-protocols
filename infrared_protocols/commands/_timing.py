@@ -55,10 +55,12 @@ def runs(levels: Iterable[int], unit: int) -> list[int]:
 
 
 def capture_gap_options(
-    gaps: tuple[int, ...], *, idle: int, count: int
+    gaps: tuple[int, ...], *, idle: int, count: int, tolerance: float = 0.25
 ) -> Iterator[tuple[int, ...]]:
     """Select possible receiver boundaries within the decoder's timing tolerance."""
-    eligible = tuple(gap for gap in gaps if max(gap * 1.25, gap + 225) >= idle)
+    eligible = tuple(
+        gap for gap in gaps if max(gap * (1 + tolerance), gap + 225) >= idle
+    )
     yield from dict.fromkeys(combinations(eligible, count))
 
 
