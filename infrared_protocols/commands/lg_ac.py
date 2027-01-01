@@ -15,8 +15,8 @@ encoder always emits it clear.
 The sleep timer is a frame of its own: its 16-bit body (bits 19-4) is 0xA000 plus the
 minutes until the unit turns off, and 0 cancels it.
 
-Decoders take one press per capture: repeats may follow the frame, and anything else
-after it rejects the capture.
+Decoders take one press per capture: repeats and lone noise blips may follow the frame,
+and anything else after it rejects the capture.
 """
 
 from enum import IntEnum
@@ -46,8 +46,8 @@ _BIT_ZERO_SPACE = 550
 
 # A held key can repeat a short code, header + this space + mark, instead of the frame.
 _REPEAT_SPACE = 2250
-# Above the 9900 µs header space, below the ~40 ms that precede a repeat.
-_REPEAT_MIN_GAP = 15000
+# Above the longest header space (12375 µs), below the gap before a repeat or a blip.
+_REPEAT_MIN_GAP = 13000
 
 _SIGNATURE = 0x88
 _BASE = _SIGNATURE << 20
@@ -187,9 +187,9 @@ def _is_repeat(actual: list[int], expected: list[int], *, last: bool) -> bool:
 def _decode_frame(timings: list[int]) -> int | None:
     """Decode a capture into a validated 28-bit LG frame.
 
-    Only repeats of that frame may follow it, in full or as the short repeat code. A
-    receiver idle long enough to join two different frames into one capture therefore
-    gives None.
+    Only repeats of that frame, in full or as the short repeat code, and lone noise
+    blips may follow it. A receiver idle long enough to join two different frames into
+    one capture therefore gives None.
     """
     try:
         first, *repeats = frames(timings, min_gap=_REPEAT_MIN_GAP)
@@ -200,6 +200,9 @@ def _decode_frame(timings: list[int]) -> int | None:
     # The first frame's closing mark carries the receiver's skew.
     repeat_code = [first[0], -_REPEAT_SPACE, first[-1]]
     for number, repeat in enumerate(repeats, 1):
+        # A lone short mark carries no frame; real captures end with such blips.
+        if len(repeat) == 1 and repeat[0] <= _BIT_MARK + _BIT_TOLERANCE:
+            continue
         # Whole copies are compared by value, which allows for jitter between them.
         if len(repeat) == len(first):
             if _decode_one_frame(repeat) != frame:

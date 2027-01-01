@@ -540,8 +540,21 @@ _REPEAT_CODE = [3200, -2250, _BIT_MARK]
             id="stretched_header_mark",
         ),
         pytest.param(
-            [3200, -12000, *_build_timings(_ONE_HOUR)[2:]],
+            [3200, -12300, *_build_timings(_ONE_HOUR)[2:]],
             id="stretched_header_space",
+        ),
+        pytest.param(
+            [
+                *_build_timings(_ONE_HOUR),
+                _GAP,
+                *[t - 250 for t in _build_timings(_ONE_HOUR)],
+            ],
+            id="negatively_skewed_second_copy",
+        ),
+        # The shape of public captures that end in a blip (SmartIR 1062.json).
+        pytest.param(
+            [*_build_timings(_ONE_HOUR), -13661, 558, -109455],
+            id="noise_blip",
         ),
     ],
 )
@@ -566,6 +579,9 @@ def test_decode_accepts_repeats(capture: list[int]) -> None:
             id="cut_short_before_the_last",
         ),
         pytest.param([_GAP, _GAP], id="empty_repeat"),
+        pytest.param(
+            [_GAP, 3200, _GAP, *_REPEAT_CODE], id="header_mark_before_the_last"
+        ),
     ],
 )
 def test_decode_rejects_damaged_trailing_data(tail: list[int]) -> None:
