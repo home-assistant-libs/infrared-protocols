@@ -11,42 +11,60 @@ from infrared_protocols.commands.tcl112 import (
     Tcl112DletCommand,
     Tcl112DletFanSpeed,
     Tcl112DletMode,
+    Tcl112DletState,
     Tcl112DletVerticalSwing,
 )
 
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "tcl112_dlet_captures.json"
 
 
+class _StateData(TypedDict):
+    power: bool
+    mode: str
+    temperature: int
+    fan: str
+    swing_v: str
+
+
 class _CompleteCapture(TypedDict):
     id: str
-    timings: list[int]
     expected_bytes: str
-
-
-class _UnimplementedVariantCapture(TypedDict):
-    id: str
+    state: _StateData
     timings: list[int]
+
+
+class _UnimplementedCapture(TypedDict):
+    id: str
     expected_bytes: str
     note: str
+    timings: list[int]
 
 
 _DATA = json.loads(_FIXTURE.read_text(encoding="utf-8"))
 _COMPLETE: list[_CompleteCapture] = _DATA["complete"]
-_UNIMPLEMENTED: list[_UnimplementedVariantCapture] = _DATA["unimplemented_variants"]
-_BY_ID: dict[str, _CompleteCapture] = {row["id"]: row for row in _COMPLETE}
+_UNIMPLEMENTED: list[_UnimplementedCapture] = _DATA["unimplemented_variants"]
 
 
 @pytest.mark.parametrize("row", _COMPLETE, ids=lambda row: row["id"])
 def test_complete_capture_decodes_and_rebuilds_exact_bytes(
     row: _CompleteCapture,
 ) -> None:
-    """Every non-timer capture decodes, rejects standard Tcl112, and rebuilds bytes."""
+    """Every capture decodes to its expected state, rejects Tcl112, and rebuilds."""
     decoded = Tcl112DletCommand.from_raw_timings(row["timings"])
     assert decoded is not None
     assert decoded.data == bytes.fromhex(row["expected_bytes"])
     assert Tcl112Command.from_raw_timings(row["timings"]) is None
 
+    expected = row["state"]
     state = decoded.state
+    assert state == Tcl112DletState(
+        power=expected["power"],
+        mode=Tcl112DletMode[expected["mode"]],
+        temperature=expected["temperature"],
+        fan=Tcl112DletFanSpeed[expected["fan"]],
+        swing_v=Tcl112DletVerticalSwing[expected["swing_v"]],
+    )
+
     rebuilt = Tcl112DletCommand(
         power=state.power,
         mode=state.mode,
@@ -61,124 +79,8 @@ def test_complete_capture_decodes_and_rebuilds_exact_bytes(
     assert via_captures.data == decoded.data
 
 
-@pytest.mark.parametrize(
-    ("capture_id", "power", "mode", "temperature", "fan", "swing_v"),
-    [
-        pytest.param(
-            "capture_001",
-            True,
-            Tcl112DletMode.AUTO,
-            24,
-            Tcl112DletFanSpeed.AUTO,
-            Tcl112DletVerticalSwing.DEFAULT,
-            id="auto_24",
-        ),
-        pytest.param(
-            "capture_003",
-            True,
-            Tcl112DletMode.DRY,
-            24,
-            Tcl112DletFanSpeed.AUTO,
-            Tcl112DletVerticalSwing.DEFAULT,
-            id="dry_24",
-        ),
-        pytest.param(
-            "capture_004",
-            True,
-            Tcl112DletMode.FAN_ONLY,
-            24,
-            Tcl112DletFanSpeed.AUTO,
-            Tcl112DletVerticalSwing.DEFAULT,
-            id="fan_only_mode_01",
-        ),
-        pytest.param(
-            "capture_014",
-            True,
-            Tcl112DletMode.COOL,
-            31,
-            Tcl112DletFanSpeed.AUTO,
-            Tcl112DletVerticalSwing.DEFAULT,
-            id="cool_31_max",
-        ),
-        pytest.param(
-            "capture_019",
-            True,
-            Tcl112DletMode.COOL,
-            16,
-            Tcl112DletFanSpeed.AUTO,
-            Tcl112DletVerticalSwing.DEFAULT,
-            id="cool_16_min",
-        ),
-        pytest.param(
-            "capture_025",
-            True,
-            Tcl112DletMode.COOL,
-            16,
-            Tcl112DletFanSpeed.AUTO,
-            Tcl112DletVerticalSwing.SWING,
-            id="cool_16_full_swing",
-        ),
-        pytest.param(
-            "capture_027",
-            True,
-            Tcl112DletMode.COOL,
-            16,
-            Tcl112DletFanSpeed.MEDIUM,
-            Tcl112DletVerticalSwing.POSITION_1,
-            id="cool_16_med_pos1",
-        ),
-        pytest.param(
-            "capture_029",
-            False,
-            Tcl112DletMode.COOL,
-            16,
-            Tcl112DletFanSpeed.AUTO,
-            Tcl112DletVerticalSwing.SWING,
-            id="power_off_retains_state",
-        ),
-        pytest.param(
-            "capture_032",
-            True,
-            Tcl112DletMode.FAN_ONLY,
-            24,
-            Tcl112DletFanSpeed.HIGH,
-            Tcl112DletVerticalSwing.DEFAULT,
-            id="fan_only_high",
-        ),
-        pytest.param(
-            "capture_033",
-            False,
-            Tcl112DletMode.FAN_ONLY,
-            24,
-            Tcl112DletFanSpeed.LOW,
-            Tcl112DletVerticalSwing.DEFAULT,
-            id="power_off_fan_only_low",
-        ),
-    ],
-)
-def test_labeled_captures_match_expected_state(
-    capture_id: str,
-    power: bool,
-    mode: Tcl112DletMode,
-    temperature: int,
-    fan: Tcl112DletFanSpeed,
-    swing_v: Tcl112DletVerticalSwing,
-) -> None:
-    """Representative captures match the physical remote's settings."""
-    decoded = Tcl112DletCommand.from_raw_timings(_BY_ID[capture_id]["timings"])
-    assert decoded is not None
-    state = decoded.state
-    assert state.power is power
-    assert state.mode is mode
-    assert state.temperature == temperature
-    assert state.fan is fan
-    assert state.swing_v is swing_v
-
-
 @pytest.mark.parametrize("row", _UNIMPLEMENTED, ids=lambda row: row["id"])
-def test_timer_and_flag_frames_are_rejected(
-    row: _UnimplementedVariantCapture,
-) -> None:
+def test_timer_and_flag_frames_are_rejected(row: _UnimplementedCapture) -> None:
     """Timer/flag frames have valid TCL112 checksums but are outside scope."""
     raw = bytes.fromhex(row["expected_bytes"])
     assert len(raw) == 14
