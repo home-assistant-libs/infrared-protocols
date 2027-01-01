@@ -14,6 +14,9 @@ encoder always emits it clear.
 
 The sleep timer is a frame of its own: its 16-bit body (bits 19-4) is 0xA000 plus the
 minutes until the unit turns off, and 0 cancels it.
+
+Decoders take one press per capture: repeats may follow the frame, and anything else
+after it rejects the capture.
 """
 
 from enum import IntEnum
@@ -171,8 +174,11 @@ def _is_repeat(actual: list[int], expected: list[int], *, last: bool) -> bool:
     """Check that ``actual`` is ``expected``; only the last repeat may be cut short."""
     if len(actual) > len(expected) or (len(actual) < len(expected) and not last):
         return False
+    # Receivers stretch the header mark far more than any other duration.
+    if not _is_close(actual[0], expected[0], _MARK_TOLERANCE):
+        return False
     try:
-        validate_pulse_prefix(actual, expected)
+        validate_pulse_prefix(actual, [actual[0], *expected[1:]])
     except ValueError:
         return False
     return True
@@ -190,13 +196,21 @@ def _decode_frame(timings: list[int]) -> int | None:
     except ValueError:
         return None
 
-    repeat_code = [first[0], -_REPEAT_SPACE, _BIT_MARK]
+    frame = _decode_one_frame(first)
+    # The first frame's closing mark carries the receiver's skew.
+    repeat_code = [first[0], -_REPEAT_SPACE, first[-1]]
     for number, repeat in enumerate(repeats, 1):
-        last = number == len(repeats)
-        if not any(_is_repeat(repeat, e, last=last) for e in (repeat_code, first)):
+        # Whole copies are compared by value, which allows for jitter between them.
+        if len(repeat) == len(first):
+            if _decode_one_frame(repeat) != frame:
+                return None
+        elif not any(
+            _is_repeat(repeat, e, last=number == len(repeats))
+            for e in (repeat_code, first)
+        ):
             return None
 
-    return _decode_one_frame(first)
+    return frame
 
 
 class LgAcCommand(Command):

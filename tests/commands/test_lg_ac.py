@@ -522,6 +522,27 @@ _REPEAT_CODE = [3200, -2250, _BIT_MARK]
             [*_build_timings(_ONE_HOUR), _GAP, *_REPEAT_CODE[:2]],
             id="repeat_code_cut_short",
         ),
+        # A receiver skew of +250 us lengthens marks and shortens spaces.
+        pytest.param(
+            [
+                *_build_timings(_ONE_HOUR),
+                _GAP,
+                *[t + 250 for t in _build_timings(_ONE_HOUR)],
+            ],
+            id="skewed_second_copy",
+        ),
+        pytest.param(
+            [*[t + 250 for t in _build_timings(_ONE_HOUR)], _GAP, 3450, -2000, 800],
+            id="skewed_repeat_code",
+        ),
+        pytest.param(
+            [5121, *_build_timings(_ONE_HOUR)[1:], _GAP, *_REPEAT_CODE],
+            id="stretched_header_mark",
+        ),
+        pytest.param(
+            [3200, -12000, *_build_timings(_ONE_HOUR)[2:]],
+            id="stretched_header_space",
+        ),
     ],
 )
 def test_decode_accepts_repeats(capture: list[int]) -> None:
@@ -539,6 +560,7 @@ def test_decode_accepts_repeats(capture: list[int]) -> None:
         pytest.param([_GAP, *_build_timings(_OFF)[:45]], id="other_frame_cut_short"),
         pytest.param([_GAP, 500, -500, 500], id="noise"),
         pytest.param([-500, 500], id="noise_without_gap"),
+        pytest.param([_GAP, *_REPEAT_CODE, -500, 500], id="noise_glued_to_repeat"),
         pytest.param(
             [_GAP, *_REPEAT_CODE[:2], _GAP, *_REPEAT_CODE],
             id="cut_short_before_the_last",
