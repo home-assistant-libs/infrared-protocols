@@ -23,7 +23,7 @@ from enum import IntEnum
 from typing import Self, override
 
 from . import Command
-from ._decode import frames, validate_pulse_prefix
+from ._decode import frames
 
 MIN_TEMP = 16
 MAX_TEMP = 30
@@ -177,11 +177,12 @@ def _is_repeat(actual: list[int], expected: list[int], *, last: bool) -> bool:
     # Receivers stretch the header mark far more than any other duration.
     if not _is_close(actual[0], expected[0], _MARK_TOLERANCE):
         return False
-    try:
-        validate_pulse_prefix(actual, [actual[0], *expected[1:]])
-    except ValueError:
+    if len(actual) > 1 and not _is_close(-actual[1], -expected[1], _SPACE_TOLERANCE):
         return False
-    return True
+    return all(
+        abs(duration - reference) <= _BIT_TOLERANCE
+        for duration, reference in zip(actual[2:], expected[2:], strict=False)
+    )
 
 
 def _decode_frame(timings: list[int]) -> int | None:
@@ -197,8 +198,12 @@ def _decode_frame(timings: list[int]) -> int | None:
         return None
 
     frame = _decode_one_frame(first)
-    # The first frame's closing mark carries the receiver's skew.
-    repeat_code = [first[0], -_REPEAT_SPACE, first[-1]]
+    if frame is None:
+        return None
+    # The received header, then nominal bits, so that a cut-short copy is held to the
+    # same bit tolerance as a whole one.
+    copy = [*first[:2], *_encode_frame(frame)[2:]]
+    repeat_code = [first[0], -_REPEAT_SPACE, _BIT_MARK]
     for number, repeat in enumerate(repeats, 1):
         # A lone short mark carries no frame; real captures end with such blips.
         if len(repeat) == 1 and repeat[0] <= _BIT_MARK + _BIT_TOLERANCE:
@@ -209,7 +214,7 @@ def _decode_frame(timings: list[int]) -> int | None:
                 return None
         elif not any(
             _is_repeat(repeat, e, last=number == len(repeats))
-            for e in (repeat_code, first)
+            for e in (repeat_code, copy)
         ):
             return None
 

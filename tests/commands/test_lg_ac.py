@@ -536,6 +536,18 @@ _REPEAT_CODE = [3200, -2250, _BIT_MARK]
             id="skewed_repeat_code",
         ),
         pytest.param(
+            [
+                *_build_timings(_ONE_HOUR),
+                _GAP,
+                *[t + 250 for t in _build_timings(_ONE_HOUR)[:20]],
+            ],
+            id="skewed_second_copy_cut_short",
+        ),
+        pytest.param(
+            [*_build_timings(_ONE_HOUR), _GAP, 3450, -2000, 800],
+            id="long_marks_in_repeat_code",
+        ),
+        pytest.param(
             [5121, *_build_timings(_ONE_HOUR)[1:], _GAP, *_REPEAT_CODE],
             id="stretched_header_mark",
         ),
@@ -578,6 +590,9 @@ def test_decode_accepts_repeats(capture: list[int]) -> None:
             [_GAP, *_REPEAT_CODE[:2], _GAP, *_REPEAT_CODE],
             id="cut_short_before_the_last",
         ),
+        pytest.param(
+            [_GAP, *_build_timings(_ONE_HOUR)[:3], -1200], id="unreadable_bit_cut_short"
+        ),
         pytest.param([_GAP, _GAP], id="empty_repeat"),
         pytest.param(
             [_GAP, 3200, _GAP, *_REPEAT_CODE], id="header_mark_before_the_last"
@@ -589,6 +604,15 @@ def test_decode_rejects_damaged_trailing_data(tail: list[int]) -> None:
     capture = [*_build_timings(_ONE_HOUR), *tail]
 
     assert LgAcSleepTimerCommand.from_raw_timings(capture) is None
+
+
+def test_decode_rejects_a_cut_short_repeat_with_another_bit() -> None:
+    """A repeat's bit must read as the frame's, however close the two timings are."""
+    first = _build_timings(_ONE_HOUR)
+    first[5] = -900  # Still a zero.
+    repeat = [*_build_timings(_ONE_HOUR)[:5], -1250]  # A one.
+
+    assert LgAcSleepTimerCommand.from_raw_timings([*first, _GAP, *repeat]) is None
 
 
 @pytest.mark.parametrize(
