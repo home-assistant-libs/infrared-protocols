@@ -20,6 +20,7 @@ from enum import IntEnum
 from typing import Self, override
 
 from . import Command
+from ._decode import frames, validate_pulse_prefix
 
 MIN_TEMP = 16
 MAX_TEMP = 30
@@ -39,6 +40,11 @@ _ALT_HDR_SPACE = 4250
 _BIT_MARK = 550
 _BIT_ONE_SPACE = 1600
 _BIT_ZERO_SPACE = 550
+
+# A held key can repeat a short code, header + this space + mark, instead of the frame.
+_REPEAT_SPACE = 2250
+# Above the 9900 µs header space, below the ~40 ms that precede a repeat.
+_REPEAT_MIN_GAP = 15000
 
 _SIGNATURE = 0x88
 _BASE = _SIGNATURE << 20
@@ -128,10 +134,10 @@ def _encode_frame(frame: int) -> list[int]:
     return timings
 
 
-def _decode_frame(timings: list[int]) -> int | None:
-    """Decode raw IR timings into a validated 28-bit LG frame."""
+def _decode_one_frame(timings: list[int]) -> int | None:
+    """Decode the timings of exactly one frame into a validated 28-bit LG frame."""
     # Header pair (2) + 28 bit pairs (56) + the trailing mark (1)
-    if len(timings) < 2 + 2 * _BITS + 1:
+    if len(timings) != 2 + 2 * _BITS + 1:
         return None
 
     hdr_mark = timings[0]
@@ -159,6 +165,38 @@ def _decode_frame(timings: list[int]) -> int | None:
         return None
 
     return frame
+
+
+def _is_repeat(actual: list[int], expected: list[int], *, last: bool) -> bool:
+    """Check that ``actual`` is ``expected``; only the last repeat may be cut short."""
+    if len(actual) > len(expected) or (len(actual) < len(expected) and not last):
+        return False
+    try:
+        validate_pulse_prefix(actual, expected)
+    except ValueError:
+        return False
+    return True
+
+
+def _decode_frame(timings: list[int]) -> int | None:
+    """Decode a capture into a validated 28-bit LG frame.
+
+    Only repeats of that frame may follow it, in full or as the short repeat code. A
+    receiver idle long enough to join two different frames into one capture therefore
+    gives None.
+    """
+    try:
+        first, *repeats = frames(timings, min_gap=_REPEAT_MIN_GAP)
+    except ValueError:
+        return None
+
+    repeat_code = [first[0], -_REPEAT_SPACE, _BIT_MARK]
+    for number, repeat in enumerate(repeats, 1):
+        last = number == len(repeats)
+        if not any(_is_repeat(repeat, e, last=last) for e in (repeat_code, first)):
+            return None
+
+    return _decode_one_frame(first)
 
 
 class LgAcCommand(Command):
