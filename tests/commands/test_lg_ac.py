@@ -8,6 +8,7 @@ from infrared_protocols.commands.lg_ac import (
     LgAcFanSpeed,
     LgAcFixedCommand,
     LgAcMode,
+    LgAcSleepTimerCommand,
 )
 
 # Physical-layer constants are duplicated here rather than imported
@@ -32,6 +33,18 @@ _SET_COOL_16_MEDIUM_HIGH = 0x88081A3
 _SET_COOL_30_MEDIUM_HIGH = 0x8808FA1
 _SET_DRY_24_LOW = 0x8809902
 _SET_FAN_ONLY_24_HIGH = 0x880A947
+
+# Sleep timer frames by minutes, captured from an LG TSNH072YMA0 remote.
+_SLEEP_FRAMES = {
+    0: 0x88A000A,
+    60: 0x88A03C9,
+    120: 0x88A0789,
+    180: 0x88A0B49,
+    240: 0x88A0F09,
+    300: 0x88A12C9,
+    360: 0x88A1689,
+    420: 0x88A1A49,
+}
 
 
 _ONE_THRESHOLD = (_BIT_ONE_SPACE + _BIT_ZERO_SPACE) // 2
@@ -422,3 +435,54 @@ def test_state_decoder_rejects_every_fixed_code(code: LGACCode) -> None:
     """A fixed-code frame carries no state, so LgAcCommand must not decode one."""
     timings = code.to_command().get_raw_timings()
     assert LgAcCommand.from_raw_timings(timings) is None
+
+
+@pytest.mark.parametrize(("minutes", "frame"), _SLEEP_FRAMES.items())
+def test_sleep_timer_encodes_captured_frame(minutes: int, frame: int) -> None:
+    """The sleep timer encoder output must equal the frame the remote sends."""
+    cmd = LgAcSleepTimerCommand(minutes=minutes)
+    timings = cmd.get_raw_timings()
+
+    assert timings[:2] == [3200, -9900]
+    assert _extract_frame(timings) == frame
+    assert cmd.modulation == 38000
+    assert cmd.repeat_count == 0
+
+
+@pytest.mark.parametrize(("minutes", "frame"), _SLEEP_FRAMES.items())
+def test_sleep_timer_decodes_captured_frame(minutes: int, frame: int) -> None:
+    """A captured sleep timer frame decodes to its minutes, and is not a state."""
+    timings = _build_timings(frame)
+    result = LgAcSleepTimerCommand.from_raw_timings(timings)
+
+    assert result is not None
+    assert result.minutes == minutes
+    assert LgAcCommand.from_raw_timings(timings) is None
+
+
+@pytest.mark.parametrize(
+    "minutes",
+    [
+        pytest.param(-1, id="negative"),
+        pytest.param(421, id="above_max"),
+    ],
+)
+def test_sleep_timer_rejects_out_of_range_minutes(minutes: int) -> None:
+    """A duration outside 0..420 must raise."""
+    with pytest.raises(ValueError, match="out of range"):
+        LgAcSleepTimerCommand(minutes=minutes)
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        pytest.param(_COOL_26_MEDIUM, id="state"),
+        # Bodies just outside 0xA000..0xA1A4, with correct checksums.
+        pytest.param(0x889FFF6, id="body_below_range"),
+        pytest.param(0x88A1A5A, id="body_above_range"),
+        pytest.param(0x88A03C8, id="bad_checksum"),
+    ],
+)
+def test_sleep_timer_decode_returns_none_for_other_frames(frame: int) -> None:
+    """Only a valid frame with a sleep timer body in range may decode."""
+    assert LgAcSleepTimerCommand.from_raw_timings(_build_timings(frame)) is None

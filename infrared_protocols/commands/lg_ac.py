@@ -11,6 +11,9 @@ LG 28-bit protocol, LG2 timing variant. Frame layout (28 bits, MSB first):
 Bit 3 of the mode's low nibble is a settings-only flag: a remote sets it to change a
 setting on a running unit. Cleared, the same frame also powers the unit on, so this
 encoder always emits it clear.
+
+The sleep timer is a frame of its own: its 16-bit body (bits 19-4) is 0xA000 plus the
+minutes until the unit turns off, and 0 cancels it.
 """
 
 from enum import IntEnum
@@ -20,6 +23,10 @@ from . import Command
 
 MIN_TEMP = 16
 MAX_TEMP = 30
+# Longest duration seen from a remote, which steps in whole hours.
+MAX_SLEEP_MINUTES = 420
+
+_SLEEP_TIMER_CODE = 0xA000
 
 _TEMP_OFFSET = 15
 
@@ -287,3 +294,41 @@ class LgAcFixedCommand(Command):
         if frame is None:
             return None
         return cls(code=(frame >> 4) & 0xFFFF)
+
+
+class LgAcSleepTimerCommand(Command):
+    """LG air-conditioner sleep timer command.
+
+    ``minutes`` is the time until the unit turns off; 0 cancels the sleep timer. The
+    frame carries no mode, temperature or fan.
+    """
+
+    minutes: int
+
+    def __init__(self, *, minutes: int, modulation: int = 38000) -> None:
+        """Initialize the LG AC sleep timer command."""
+        super().__init__(modulation=modulation)
+        if not 0 <= minutes <= MAX_SLEEP_MINUTES:
+            raise ValueError(f"minutes {minutes} out of range 0..{MAX_SLEEP_MINUTES}")
+        self.minutes = minutes
+
+    @override
+    def get_raw_timings(self) -> list[int]:
+        """Get raw timings for the sleep timer command."""
+        code = _SLEEP_TIMER_CODE + self.minutes
+        return LgAcFixedCommand(code=code).get_raw_timings()
+
+    @classmethod
+    def from_raw_timings(cls, timings: list[int]) -> Self | None:
+        """Decode raw IR timings into an LgAcSleepTimerCommand.
+
+        Returns an LgAcSleepTimerCommand if the timings match, or None otherwise.
+        """
+        frame = _decode_frame(timings)
+        if frame is None:
+            return None
+
+        minutes = ((frame >> 4) & 0xFFFF) - _SLEEP_TIMER_CODE
+        if not 0 <= minutes <= MAX_SLEEP_MINUTES:
+            return None
+        return cls(minutes=minutes)
