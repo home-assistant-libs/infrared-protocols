@@ -34,17 +34,19 @@ _SET_COOL_30_MEDIUM_HIGH = 0x8808FA1
 _SET_DRY_24_LOW = 0x8809902
 _SET_FAN_ONLY_24_HIGH = 0x880A947
 
-# Sleep timer frames by minutes, captured from an LG TSNH072YMA0 remote.
-_SLEEP_FRAMES = {
-    0: 0x88A000A,
-    60: 0x88A03C9,
-    120: 0x88A0789,
-    180: 0x88A0B49,
-    240: 0x88A0F09,
-    300: 0x88A12C9,
-    360: 0x88A1689,
-    420: 0x88A1A49,
-}
+# Sleep timer minutes and frame. Whole hours are captured from an LG TSNH072YMA0
+# remote; 90 minutes is computed, to cover partial hours.
+_SLEEP_FRAMES = [
+    pytest.param(0, 0x88A000A, id="off"),
+    pytest.param(60, 0x88A03C9, id="1h"),
+    pytest.param(90, 0x88A05A9, id="90min_computed"),
+    pytest.param(120, 0x88A0789, id="2h"),
+    pytest.param(180, 0x88A0B49, id="3h"),
+    pytest.param(240, 0x88A0F09, id="4h"),
+    pytest.param(300, 0x88A12C9, id="5h"),
+    pytest.param(360, 0x88A1689, id="6h"),
+    pytest.param(420, 0x88A1A49, id="7h"),
+]
 
 
 _ONE_THRESHOLD = (_BIT_ONE_SPACE + _BIT_ZERO_SPACE) // 2
@@ -437,9 +439,9 @@ def test_state_decoder_rejects_every_fixed_code(code: LGACCode) -> None:
     assert LgAcCommand.from_raw_timings(timings) is None
 
 
-@pytest.mark.parametrize(("minutes", "frame"), _SLEEP_FRAMES.items())
-def test_sleep_timer_encodes_captured_frame(minutes: int, frame: int) -> None:
-    """The sleep timer encoder output must equal the frame the remote sends."""
+@pytest.mark.parametrize(("minutes", "frame"), _SLEEP_FRAMES)
+def test_sleep_timer_encodes_frame(minutes: int, frame: int) -> None:
+    """The sleep timer encoder output must equal the expected frame."""
     cmd = LgAcSleepTimerCommand(minutes=minutes)
     timings = cmd.get_raw_timings()
 
@@ -449,14 +451,16 @@ def test_sleep_timer_encodes_captured_frame(minutes: int, frame: int) -> None:
     assert cmd.repeat_count == 0
 
 
-@pytest.mark.parametrize(("minutes", "frame"), _SLEEP_FRAMES.items())
-def test_sleep_timer_decodes_captured_frame(minutes: int, frame: int) -> None:
-    """A captured sleep timer frame decodes to its minutes, and is not a state."""
+@pytest.mark.parametrize(("minutes", "frame"), _SLEEP_FRAMES)
+def test_sleep_timer_decodes_frame(minutes: int, frame: int) -> None:
+    """A sleep timer frame decodes to its minutes, rebuilds, and is not a state."""
     timings = _build_timings(frame)
     result = LgAcSleepTimerCommand.from_raw_timings(timings)
 
     assert result is not None
     assert result.minutes == minutes
+    rebuilt = LgAcSleepTimerCommand(minutes=result.minutes)
+    assert _extract_frame(rebuilt.get_raw_timings()) == frame
     assert LgAcCommand.from_raw_timings(timings) is None
 
 
