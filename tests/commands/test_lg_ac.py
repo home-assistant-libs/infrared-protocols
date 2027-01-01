@@ -8,6 +8,7 @@ from infrared_protocols.commands.lg_ac import (
     LgAcFanSpeed,
     LgAcFixedCommand,
     LgAcMode,
+    LgAcSleepTimerCommand,
 )
 
 # Physical-layer constants are duplicated here rather than imported
@@ -32,6 +33,20 @@ _SET_COOL_16_MEDIUM_HIGH = 0x88081A3
 _SET_COOL_30_MEDIUM_HIGH = 0x8808FA1
 _SET_DRY_24_LOW = 0x8809902
 _SET_FAN_ONLY_24_HIGH = 0x880A947
+
+# Sleep timer minutes and frame. Whole hours are captured from an LG TSNH072YMA0
+# remote; 90 minutes is computed, to cover partial hours.
+_SLEEP_FRAMES = [
+    pytest.param(0, 0x88A000A, id="off"),
+    pytest.param(60, 0x88A03C9, id="1h"),
+    pytest.param(90, 0x88A05A9, id="90min_computed"),
+    pytest.param(120, 0x88A0789, id="2h"),
+    pytest.param(180, 0x88A0B49, id="3h"),
+    pytest.param(240, 0x88A0F09, id="4h"),
+    pytest.param(300, 0x88A12C9, id="5h"),
+    pytest.param(360, 0x88A1689, id="6h"),
+    pytest.param(420, 0x88A1A49, id="7h"),
+]
 
 
 _ONE_THRESHOLD = (_BIT_ONE_SPACE + _BIT_ZERO_SPACE) // 2
@@ -422,3 +437,196 @@ def test_state_decoder_rejects_every_fixed_code(code: LGACCode) -> None:
     """A fixed-code frame carries no state, so LgAcCommand must not decode one."""
     timings = code.to_command().get_raw_timings()
     assert LgAcCommand.from_raw_timings(timings) is None
+
+
+@pytest.mark.parametrize(("minutes", "frame"), _SLEEP_FRAMES)
+def test_sleep_timer_encodes_frame(minutes: int, frame: int) -> None:
+    """The sleep timer encoder output must equal the expected frame."""
+    cmd = LgAcSleepTimerCommand(minutes=minutes)
+    timings = cmd.get_raw_timings()
+
+    assert timings[:2] == [3200, -9900]
+    assert _extract_frame(timings) == frame
+    assert cmd.modulation == 38000
+    assert cmd.repeat_count == 0
+
+
+@pytest.mark.parametrize(("minutes", "frame"), _SLEEP_FRAMES)
+def test_sleep_timer_decodes_frame(minutes: int, frame: int) -> None:
+    """A sleep timer frame decodes to its minutes, rebuilds, and is not a state."""
+    timings = _build_timings(frame)
+    result = LgAcSleepTimerCommand.from_raw_timings(timings)
+
+    assert result is not None
+    assert result.minutes == minutes
+    rebuilt = LgAcSleepTimerCommand(minutes=result.minutes)
+    assert _extract_frame(rebuilt.get_raw_timings()) == frame
+    assert LgAcCommand.from_raw_timings(timings) is None
+
+
+@pytest.mark.parametrize(
+    "minutes",
+    [
+        pytest.param(-1, id="negative"),
+        pytest.param(421, id="above_max"),
+    ],
+)
+def test_sleep_timer_rejects_out_of_range_minutes(minutes: int) -> None:
+    """A duration outside 0..420 must raise."""
+    with pytest.raises(ValueError, match="out of range"):
+        LgAcSleepTimerCommand(minutes=minutes)
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        pytest.param(_COOL_26_MEDIUM, id="state"),
+        # Bodies just outside 0xA000..0xA1A4, with correct checksums.
+        pytest.param(0x889FFF6, id="body_below_range"),
+        pytest.param(0x88A1A5A, id="body_above_range"),
+        pytest.param(0x88A03C8, id="bad_checksum"),
+    ],
+)
+def test_sleep_timer_decode_returns_none_for_other_frames(frame: int) -> None:
+    """Only a valid frame with a sleep timer body in range may decode."""
+    assert LgAcSleepTimerCommand.from_raw_timings(_build_timings(frame)) is None
+
+
+_ONE_HOUR = 0x88A03C9
+# About the 40 ms LG leaves before a repeat.
+_GAP = -40000
+_REPEAT_CODE = [3200, -2250, _BIT_MARK]
+
+
+@pytest.mark.parametrize(
+    "capture",
+    [
+        pytest.param([*_build_timings(_ONE_HOUR), -10000], id="trailing_idle"),
+        pytest.param(
+            [*_build_timings(_ONE_HOUR), _GAP, *_REPEAT_CODE, _GAP, *_REPEAT_CODE],
+            id="repeat_codes",
+        ),
+        pytest.param(
+            [*_build_timings(_ONE_HOUR, _ALT_HDR), _GAP, 8500, -2250, _BIT_MARK],
+            id="alternate_header_repeat_code",
+        ),
+        pytest.param(
+            [*_build_timings(_ONE_HOUR), _GAP, *_build_timings(_ONE_HOUR)],
+            id="frame_repeated",
+        ),
+        pytest.param(
+            [*_build_timings(_ONE_HOUR), _GAP, *_build_timings(_ONE_HOUR)[:20]],
+            id="frame_repeat_cut_short",
+        ),
+        pytest.param(
+            [*_build_timings(_ONE_HOUR), _GAP, *_REPEAT_CODE[:2]],
+            id="repeat_code_cut_short",
+        ),
+        # A receiver skew of +250 us lengthens marks and shortens spaces.
+        pytest.param(
+            [
+                *_build_timings(_ONE_HOUR),
+                _GAP,
+                *[t + 250 for t in _build_timings(_ONE_HOUR)],
+            ],
+            id="skewed_second_copy",
+        ),
+        pytest.param(
+            [*[t + 250 for t in _build_timings(_ONE_HOUR)], _GAP, 3450, -2000, 800],
+            id="skewed_repeat_code",
+        ),
+        pytest.param(
+            [
+                *_build_timings(_ONE_HOUR),
+                _GAP,
+                *[t + 250 for t in _build_timings(_ONE_HOUR)[:20]],
+            ],
+            id="skewed_second_copy_cut_short",
+        ),
+        pytest.param(
+            [*_build_timings(_ONE_HOUR), _GAP, 3450, -2000, 800],
+            id="long_marks_in_repeat_code",
+        ),
+        pytest.param(
+            [5121, *_build_timings(_ONE_HOUR)[1:], _GAP, *_REPEAT_CODE],
+            id="stretched_header_mark",
+        ),
+        pytest.param(
+            [3200, -12300, *_build_timings(_ONE_HOUR)[2:]],
+            id="stretched_header_space",
+        ),
+        pytest.param(
+            [
+                *_build_timings(_ONE_HOUR),
+                _GAP,
+                *[t - 250 for t in _build_timings(_ONE_HOUR)],
+            ],
+            id="negatively_skewed_second_copy",
+        ),
+        # The shape of public captures that end in a blip (SmartIR 1062.json).
+        pytest.param(
+            [*_build_timings(_ONE_HOUR), -13661, 558, -109455],
+            id="noise_blip",
+        ),
+    ],
+)
+def test_decode_accepts_repeats(capture: list[int]) -> None:
+    """Idle and repeats of the frame after it do not stop it from decoding."""
+    result = LgAcSleepTimerCommand.from_raw_timings(capture)
+
+    assert result is not None
+    assert result.minutes == 60
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param([_GAP, *_build_timings(0x88A03C8)], id="damaged_copy"),
+        pytest.param([_GAP, *_build_timings(_OFF)[:45]], id="other_frame_cut_short"),
+        pytest.param([_GAP, 500, -500, 500], id="noise"),
+        pytest.param([-500, 500], id="noise_without_gap"),
+        pytest.param([_GAP, *_REPEAT_CODE, -500, 500], id="noise_glued_to_repeat"),
+        pytest.param(
+            [_GAP, *_REPEAT_CODE[:2], _GAP, *_REPEAT_CODE],
+            id="cut_short_before_the_last",
+        ),
+        pytest.param(
+            [_GAP, *_build_timings(_ONE_HOUR)[:3], -1200], id="unreadable_bit_cut_short"
+        ),
+        pytest.param([_GAP, _GAP], id="empty_repeat"),
+        pytest.param(
+            [_GAP, 3200, _GAP, *_REPEAT_CODE], id="header_mark_before_the_last"
+        ),
+    ],
+)
+def test_decode_rejects_damaged_trailing_data(tail: list[int]) -> None:
+    """Anything after the frame that is not a repeat of it rejects the capture."""
+    capture = [*_build_timings(_ONE_HOUR), *tail]
+
+    assert LgAcSleepTimerCommand.from_raw_timings(capture) is None
+
+
+def test_decode_rejects_a_cut_short_repeat_with_another_bit() -> None:
+    """A repeat's bit must read as the frame's, however close the two timings are."""
+    first = _build_timings(_ONE_HOUR)
+    first[5] = -900  # Still a zero.
+    repeat = [*_build_timings(_ONE_HOUR)[:5], -1250]  # A one.
+
+    assert LgAcSleepTimerCommand.from_raw_timings([*first, _GAP, *repeat]) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "frame"),
+    [
+        pytest.param(LgAcCommand, _COOL_26_MEDIUM, id="state"),
+        pytest.param(LgAcFixedCommand, _ONE_HOUR, id="fixed"),
+        pytest.param(LgAcSleepTimerCommand, _ONE_HOUR, id="sleep_timer"),
+    ],
+)
+def test_decode_rejects_a_different_trailing_frame(
+    command: type[LgAcCommand | LgAcFixedCommand | LgAcSleepTimerCommand], frame: int
+) -> None:
+    """A second, different frame in the capture is a conflict for every decoder."""
+    capture = [*_build_timings(frame), _GAP, *_build_timings(_OFF)]
+
+    assert command.from_raw_timings(capture) is None

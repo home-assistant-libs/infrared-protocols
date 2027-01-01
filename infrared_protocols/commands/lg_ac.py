@@ -11,15 +11,26 @@ LG 28-bit protocol, LG2 timing variant. Frame layout (28 bits, MSB first):
 Bit 3 of the mode's low nibble is a settings-only flag: a remote sets it to change a
 setting on a running unit. Cleared, the same frame also powers the unit on, so this
 encoder always emits it clear.
+
+The sleep timer is a frame of its own: its 16-bit body (bits 19-4) is 0xA000 plus the
+minutes until the unit turns off, and 0 cancels it.
+
+Decoders take one press per capture: repeats and lone noise blips may follow the frame,
+and anything else after it rejects the capture.
 """
 
 from enum import IntEnum
 from typing import Self, override
 
 from . import Command
+from ._decode import frames
 
 MIN_TEMP = 16
 MAX_TEMP = 30
+# Longest duration seen from a remote, which steps in whole hours.
+MAX_SLEEP_MINUTES = 420
+
+_SLEEP_TIMER_CODE = 0xA000
 
 _TEMP_OFFSET = 15
 
@@ -32,6 +43,11 @@ _ALT_HDR_SPACE = 4250
 _BIT_MARK = 550
 _BIT_ONE_SPACE = 1600
 _BIT_ZERO_SPACE = 550
+
+# A held key can repeat a short code, header + this space + mark, instead of the frame.
+_REPEAT_SPACE = 2250
+# Above the longest header space (12375 µs), below the gap before a repeat or a blip.
+_REPEAT_MIN_GAP = 13000
 
 _SIGNATURE = 0x88
 _BASE = _SIGNATURE << 20
@@ -121,10 +137,10 @@ def _encode_frame(frame: int) -> list[int]:
     return timings
 
 
-def _decode_frame(timings: list[int]) -> int | None:
-    """Decode raw IR timings into a validated 28-bit LG frame."""
+def _decode_one_frame(timings: list[int]) -> int | None:
+    """Decode the timings of exactly one frame into a validated 28-bit LG frame."""
     # Header pair (2) + 28 bit pairs (56) + the trailing mark (1)
-    if len(timings) < 2 + 2 * _BITS + 1:
+    if len(timings) != 2 + 2 * _BITS + 1:
         return None
 
     hdr_mark = timings[0]
@@ -150,6 +166,57 @@ def _decode_frame(timings: list[int]) -> int | None:
 
     if _checksum(frame) != frame & 0xF:
         return None
+
+    return frame
+
+
+def _is_repeat(actual: list[int], expected: list[int], *, last: bool) -> bool:
+    """Check that ``actual`` is ``expected``; only the last repeat may be cut short."""
+    if len(actual) > len(expected) or (len(actual) < len(expected) and not last):
+        return False
+    # Receivers stretch the header mark far more than any other duration.
+    if not _is_close(actual[0], expected[0], _MARK_TOLERANCE):
+        return False
+    if len(actual) > 1 and not _is_close(-actual[1], -expected[1], _SPACE_TOLERANCE):
+        return False
+    return all(
+        abs(duration - reference) <= _BIT_TOLERANCE
+        for duration, reference in zip(actual[2:], expected[2:], strict=False)
+    )
+
+
+def _decode_frame(timings: list[int]) -> int | None:
+    """Decode a capture into a validated 28-bit LG frame.
+
+    Only repeats of that frame, in full or as the short repeat code, and lone noise
+    blips may follow it. A receiver idle long enough to join two different frames into
+    one capture therefore gives None.
+    """
+    try:
+        first, *repeats = frames(timings, min_gap=_REPEAT_MIN_GAP)
+    except ValueError:
+        return None
+
+    frame = _decode_one_frame(first)
+    if frame is None:
+        return None
+    # The received header, then nominal bits, so that a cut-short copy is held to the
+    # same bit tolerance as a whole one.
+    copy = [*first[:2], *_encode_frame(frame)[2:]]
+    repeat_code = [first[0], -_REPEAT_SPACE, _BIT_MARK]
+    for number, repeat in enumerate(repeats, 1):
+        # A lone short mark carries no frame; real captures end with such blips.
+        if len(repeat) == 1 and repeat[0] <= _BIT_MARK + _BIT_TOLERANCE:
+            continue
+        # Whole copies are compared by value, which allows for jitter between them.
+        if len(repeat) == len(first):
+            if _decode_one_frame(repeat) != frame:
+                return None
+        elif not any(
+            _is_repeat(repeat, e, last=number == len(repeats))
+            for e in (repeat_code, copy)
+        ):
+            return None
 
     return frame
 
@@ -287,3 +354,41 @@ class LgAcFixedCommand(Command):
         if frame is None:
             return None
         return cls(code=(frame >> 4) & 0xFFFF)
+
+
+class LgAcSleepTimerCommand(Command):
+    """LG air-conditioner sleep timer command.
+
+    ``minutes`` is the time until the unit turns off; 0 cancels the sleep timer. The
+    frame carries no mode, temperature or fan.
+    """
+
+    minutes: int
+
+    def __init__(self, *, minutes: int, modulation: int = 38000) -> None:
+        """Initialize the LG AC sleep timer command."""
+        super().__init__(modulation=modulation)
+        if not 0 <= minutes <= MAX_SLEEP_MINUTES:
+            raise ValueError(f"minutes {minutes} out of range 0..{MAX_SLEEP_MINUTES}")
+        self.minutes = minutes
+
+    @override
+    def get_raw_timings(self) -> list[int]:
+        """Get raw timings for the sleep timer command."""
+        code = _SLEEP_TIMER_CODE + self.minutes
+        return LgAcFixedCommand(code=code).get_raw_timings()
+
+    @classmethod
+    def from_raw_timings(cls, timings: list[int]) -> Self | None:
+        """Decode raw IR timings into an LgAcSleepTimerCommand.
+
+        Returns an LgAcSleepTimerCommand if the timings match, or None otherwise.
+        """
+        frame = _decode_frame(timings)
+        if frame is None:
+            return None
+
+        minutes = ((frame >> 4) & 0xFFFF) - _SLEEP_TIMER_CODE
+        if not 0 <= minutes <= MAX_SLEEP_MINUTES:
+            return None
+        return cls(minutes=minutes)
